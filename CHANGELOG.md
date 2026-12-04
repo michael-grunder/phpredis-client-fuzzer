@@ -8,6 +8,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- `hooks/clamp-read-timeout.php` also caps `OPT_BACKOFF_BASE` and
+  `OPT_BACKOFF_CAP` at `FUZZ_MAX_BACKOFF_MS` (default 500 ms). Random values
+  near 1e9 ms made the reconnect after another worker's `CLIENT KILL` sleep for
+  days, surfacing as harness timeouts.
+
 - Allow random PhpRedis `multi` calls from pipeline mode, making transaction
   queue errors after earlier pipeline replies reachable in stateful workloads.
 

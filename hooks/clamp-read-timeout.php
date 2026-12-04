@@ -28,6 +28,13 @@ declare(strict_types=1);
  *
  * Relay\Cluster::OPT_NODE_READ_TIMEOUT is deliberately not covered: the catalog
  * already generates only sane values for it.
+ *
+ * A second hook, `clamp-backoff`, caps OPT_BACKOFF_BASE and OPT_BACKOFF_CAP
+ * (milliseconds) at FUZZ_MAX_BACKOFF_MS (default 500). Random values around
+ * 1e9 ms are accepted, and after a dropped connection (another worker's
+ * CLIENT KILL) the reconnect loop sleeps for days. Both options are clamped
+ * because decorrelated jitter grows from the base past the cap. Values the
+ * extension rejects itself (over PHP_INT_MAX / 1000) pass through unchanged.
  */
 
 use Mgrunder\RedisClientTester\Hooks\HookDecision;
@@ -36,6 +43,55 @@ use Mgrunder\RedisClientTester\Hooks\InvocationHook;
 use Mgrunder\RedisClientTester\Hooks\PendingInvocation;
 
 return static function (HookRegistry $hooks): void {
+    /* Reconnect backoff is the same trap: a random OPT_BACKOFF_BASE/CAP of
+       ~1e9 ms is accepted, and the next reconnect usleep()s for days. */
+    $maxBackoff = getenv('FUZZ_MAX_BACKOFF_MS');
+    $hooks->add('clamp-backoff', new readonly class(
+        is_string($maxBackoff) && ctype_digit($maxBackoff) ? (int) $maxBackoff : 500,
+        getenv('FUZZ_READ_TIMEOUT_CLAMP_VERBOSE') !== false,
+    ) implements InvocationHook {
+        public function __construct(private int $maximum, private bool $verbose)
+        {
+        }
+
+        public function beforeInvocation(PendingInvocation $invocation): HookDecision
+        {
+            if (strcasecmp($invocation->method, 'setOption') !== 0
+                || count($invocation->arguments) < 2) {
+                return HookDecision::allow();
+            }
+
+            /* Use the client's own constants: Relay may number them differently.
+               RedisCluster shares PhpRedis's Redis::OPT_* values. */
+            $client = $invocation->client;
+            $class = $client instanceof \RedisCluster ? 'Redis' : $client::class;
+            $options = [];
+            foreach (['OPT_BACKOFF_BASE', 'OPT_BACKOFF_CAP'] as $name) {
+                if (defined("{$class}::{$name}")) {
+                    $options[] = constant("{$class}::{$name}");
+                }
+            }
+
+            [$option, $value] = $invocation->arguments;
+            $milliseconds = is_object($value) ? 1 : (int) $value;
+            if (!in_array(is_object($option) ? 1 : (int) $option, $options, true)
+                || $milliseconds <= $this->maximum
+                /* PhpRedis rejects these itself; keep that path exercised. */
+                || $milliseconds > intdiv(PHP_INT_MAX, 1000)) {
+                return HookDecision::allow();
+            }
+
+            if ($this->verbose) {
+                fwrite(STDERR, sprintf("clamp-backoff: %s setOption(%d, %d) -> %d\n",
+                    $client::class, (int) $option, $milliseconds, $this->maximum));
+            }
+            $arguments = $invocation->arguments;
+            $arguments[1] = $this->maximum;
+
+            return HookDecision::replace(array_values($arguments));
+        }
+    });
+
     /* PhpRedis and Relay have always numbered this option the same, but read
        both constants so a build that renumbers one of them still matches. */
     $options = [];

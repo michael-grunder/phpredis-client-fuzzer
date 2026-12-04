@@ -181,6 +181,11 @@ and values already inside the band pass through untouched. The band defaults to
 0.0005-1.5 seconds and can be moved with the `FUZZ_MIN_READ_TIMEOUT` and
 `FUZZ_MAX_READ_TIMEOUT` environment variables; `FUZZ_READ_TIMEOUT_CLAMP_VERBOSE=1`
 logs every rewrite to stderr.
+The same file registers `clamp-backoff`, which caps `OPT_BACKOFF_BASE` and
+`OPT_BACKOFF_CAP` at `FUZZ_MAX_BACKOFF_MS` milliseconds (default 500). A random
+backoff near 1e9 ms is accepted, and the next reconnect after a dropped
+connection would otherwise sleep for days. Values the extension rejects itself
+pass through unchanged.
 
 A hook file may return a callable that accepts a `HookRegistry`, or a single
 hook object whose registration ID is derived from the filename. An object is
