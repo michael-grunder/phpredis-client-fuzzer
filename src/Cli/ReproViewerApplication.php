@@ -39,6 +39,8 @@ use PhpTui\Tui\Widget\Widget;
  */
 final class ReproViewerApplication
 {
+    private const RESCAN_SECONDS = 1.0;
+
     private const KIND_COLOURS = [
         'sanitizer' => 'red', 'crash' => 'red', 'memory' => 'magenta',
         'leak' => 'blue', 'timeout' => 'yellow', 'failure' => 'white',
@@ -109,9 +111,19 @@ final class ReproViewerApplication
 
     private function load(bool $backtraces): void
     {
+        $known = [];
+        foreach ($this->repros as $repro) {
+            $known[$repro->dir] = $repro;
+        }
         $this->repros = Reproducer::scan($this->root);
-        if ($backtraces) {
-            foreach ($this->repros as $repro) {
+        foreach ($this->repros as $repro) {
+            // Keep gdb results across rescans; gdb is too slow to rerun.
+            $old = $known[$repro->dir] ?? null;
+            if ($old !== null) {
+                $repro->coreBacktrace = $old->coreBacktrace;
+                $repro->coreProblem = $old->coreProblem;
+            }
+            if ($backtraces) {
                 $repro->analyzeCore($this->gdb);
             }
         }
@@ -234,8 +246,22 @@ final class ReproViewerApplication
         $notice = null;
         $dirty = true;
         $lastDraw = 0.0;
+        $lastScan = microtime(true);
 
         while (true) {
+            // ponytail: full rescan each second; fine for hundreds of
+            // captures, switch to an mtime check if it ever lags.
+            if (microtime(true) - $lastScan >= self::RESCAN_SECONDS) {
+                $kinds = array_keys($this->categoryCounts());
+                $kind = $kinds[$categoryTable->selected ?? 0] ?? null;
+                $dir = $this->rows[$table->selected ?? -1][0]->dir ?? null;
+                $this->load(false);
+                $kinds = array_keys($this->categoryCounts());
+                $index = $kind === null ? false : array_search($kind, $kinds, true);
+                $categoryTable->selected = $index === false ? count($kinds) : $index;
+                $table->selected = $this->rows === [] ? null : ($this->rowIndex($dir) ?? min($table->selected ?? 0, count($this->rows) - 1));
+                $lastScan = microtime(true);
+            }
             if ($dirty || microtime(true) - $lastDraw > 0.5) {
                 $display->draw($categories
                     ? $this->categoryView($categoryTable, $notice)
@@ -318,6 +344,19 @@ final class ReproViewerApplication
                 $table->selected = $this->move($table->selected ?? 0, $code, $key, $page, count($this->rows) - 1);
             }
         }
+    }
+
+    private function rowIndex(?string $dir): ?int
+    {
+        foreach ($this->rows as $index => $row) {
+            foreach ($row as $repro) {
+                if ($repro->dir === $dir) {
+                    return $index;
+                }
+            }
+        }
+
+        return null;
     }
 
     private function move(int $position, ?KeyCode $code, ?string $key, int $page, int $max): int
@@ -530,6 +569,7 @@ Options:
 
 TUI keys: arrows/jk move, enter category/details, g group, r rescan,
 n/p next/previous in details, esc/q back (quit from categories), Ctrl-C quit.
+The TUI rescans DIR every second, so new captures appear while it is open.
 
 TXT;
     }

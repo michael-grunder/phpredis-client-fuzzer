@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- `bin/repros` rescans the reproducer directory every second, keeping the
+  selection and any gdb backtraces, so new captures show up without `r`.
+
 ### Fixed
 
 - `hooks/clamp-read-timeout.php` also caps `OPT_BACKOFF_BASE` and

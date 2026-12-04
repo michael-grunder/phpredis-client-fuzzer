@@ -1892,7 +1892,8 @@ with a category page showing each captured flaw type (crash, failure, sanitizer,
 memory, leak, timeout) and its capture count. Enter opens the selected category;
 "All captures" opens the complete list. Esc or `q` goes back from details to the
 list, then to categories; `q` at categories quits (Ctrl-C quits from any page).
-`r` rescans from either categories or the capture list. Each capture row
+The TUI also rescans every second, keeping the current selection, so new
+captures appear while it stays open; `r` rescans immediately. Each capture row
 shows the capture's kind, minimized and original step counts (`897←5000`), and a
 one-line headline of the defect, chosen by how the run was captured:
 
