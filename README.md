@@ -485,6 +485,20 @@ draw a seed or re-arm. Concrete seeds, including initial per-node seeds, are
 preserved in `--script-log`; with this option the summary's `seed` names the
 sequence base.
 
+To test cluster clients against valid but evolving topologies (slot holes,
+failovers in progress, loading replicas, migrations answered with
+`ASK`/`MOVED`/`TRYAGAIN`), add `--hook-arg=evilresp.cluster=RANDOM`. It takes a
+comma list of `STABLE`, `PARTIAL`, `FAILOVER`, `MANUAL_FAILOVER`, `REPLICAS`,
+`RESHARD`, `RANDOM` and `OFF`, and draws one per run. Optionally add
+`--hook-arg=evilresp.cluster_every=N` to set how many commands each stage lasts
+(the proxy's default is 100). The option works in both modes. Once per run,
+the hook sends `DEBUG EVIL CLUSTER SCENARIO <name> SEED <n>` from the first
+cluster connection it arms, with the seed drawn from the run seed. The scenario
+applies to the whole proxy process, and its timeline counts from the command
+index that `MODE RESET` zeroes. Each job therefore needs its own proxy, and
+the hook refuses the option when `EVILRESP_RESET=0`. Use `mode=chaos` with
+`chaos_min=0` and `chaos_max=0` to run the simulation with no other faults.
+
 Point the fuzzer at the proxy, not at the upstream server; the hook fails at
 arming if the target answers `DEBUG EVIL` like a plain Redis or Valkey. The
 mode and probabilities are drawn once per run from

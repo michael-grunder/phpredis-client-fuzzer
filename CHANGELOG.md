@@ -30,6 +30,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- `hooks/evilresp.php` accepts `evilresp.cluster` (scenario candidates, one
+  drawn per run) and `evilresp.cluster_every`, driving evilresp's process-wide
+  `DEBUG EVIL CLUSTER SCENARIO` topology simulation once per run after the
+  reset. The hook refuses the option when `EVILRESP_RESET=0`.
+
 - Include a fixed unknown-command probe in the default `rawcommand` workload,
   with cluster routing and normal diagnostics/reproduction logging, without
   requiring raw mode or raw chaos.

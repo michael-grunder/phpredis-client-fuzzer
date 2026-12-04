@@ -4,7 +4,11 @@ declare(strict_types=1);
 
 namespace Mgrunder\RedisClientTester\Hooks;
 
-/** Options for the server's CHAOS preset; manual controls remain environment-driven. */
+/**
+ * Hook-argument options: the server's CHAOS preset, plus the cluster
+ * simulation scenario, which works in either mode. Manual controls remain
+ * environment-driven.
+ */
 final readonly class EvilrespChaosOptions
 {
     public bool $enabled;
@@ -13,11 +17,22 @@ final readonly class EvilrespChaosOptions
     public string $hash;
     public bool $freshSeed;
 
+    /** @var list<string> DEBUG EVIL CLUSTER scenario candidates; OFF is a control. */
+    public array $cluster;
+
+    public ?int $clusterEvery;
+
+    public const CLUSTER_SCENARIOS = [
+        'OFF', 'STABLE', 'PARTIAL', 'FAILOVER', 'MANUAL_FAILOVER', 'REPLICAS', 'RESHARD', 'RANDOM',
+    ];
+
     /** @param array<string, string> $arguments */
     public function __construct(array $arguments = [])
     {
         foreach ($arguments as $key => $value) {
-            if (!in_array($key, ['mode', 'chaos_min', 'chaos_max', 'hash', 'fresh_seed'], true)) {
+            if (!in_array($key, [
+                'mode', 'chaos_min', 'chaos_max', 'hash', 'fresh_seed', 'cluster', 'cluster_every',
+            ], true)) {
                 throw new \InvalidArgumentException("Unknown evilresp hook argument: {$key}");
             }
         }
@@ -26,7 +41,7 @@ final readonly class EvilrespChaosOptions
             throw new \InvalidArgumentException('evilresp.mode must be manual or chaos');
         }
         $this->enabled = $mode === 'chaos';
-        if (!$this->enabled && array_diff(array_keys($arguments), ['mode']) !== []) {
+        if (!$this->enabled && array_diff(array_keys($arguments), ['mode', 'cluster', 'cluster_every']) !== []) {
             throw new \InvalidArgumentException('evilresp chaos_min, chaos_max, hash and fresh_seed require mode=chaos');
         }
         $freshSeed = strtolower($arguments['fresh_seed'] ?? '0');
@@ -39,6 +54,23 @@ final readonly class EvilrespChaosOptions
         if ($this->minimum > $this->maximum) {
             throw new \InvalidArgumentException('evilresp.chaos_min must not exceed chaos_max');
         }
+        $this->cluster = array_values(array_filter(
+            array_map(static fn (string $name): string => strtoupper(trim($name)), explode(',', $arguments['cluster'] ?? '')),
+            static fn (string $name): bool => $name !== '',
+        ));
+        foreach ($this->cluster as $name) {
+            if (!in_array($name, self::CLUSTER_SCENARIOS, true)) {
+                throw new \InvalidArgumentException(
+                    "evilresp.cluster contains an unknown scenario \"{$name}\"; expected "
+                    . implode(', ', self::CLUSTER_SCENARIOS),
+                );
+            }
+        }
+        $every = $arguments['cluster_every'] ?? null;
+        if ($every !== null && ($this->cluster === [] || preg_match('/\A[1-9]\d{0,9}\z/', $every) !== 1)) {
+            throw new \InvalidArgumentException('evilresp.cluster_every must be a positive integer and requires cluster');
+        }
+        $this->clusterEvery = $every === null ? null : (int) $every;
         $this->hash = strtoupper($arguments['hash'] ?? 'BLAKE3');
         if (!in_array($this->hash, ['BLAKE3', 'TLSH'], true)) {
             throw new \InvalidArgumentException('evilresp.hash must be BLAKE3 or TLSH');

@@ -1018,6 +1018,58 @@ final class EvilrespHookTest extends TestCase
         }
     }
 
+    public function testAClusterScenarioIsSentOncePerRunAfterTheReset(): void
+    {
+        $sequences = [];
+        foreach ([5, 5, 6] as $seed) {
+            $hooks = $this->load([
+                'mode' => 'chaos', 'cluster' => 'failover,reshard,random', 'cluster_every' => '25',
+            ]);
+            $hooks->setSeed($seed);
+            $standalone = $this->standalone();
+            $hooks->dispatchPostConstructor($standalone, 0);
+            self::assertNotContains('CLUSTER', array_merge(...$standalone->sent));
+
+            $masters = [['127.0.0.1', 7200], ['127.0.0.1', 7201]];
+            $cluster = $this->cluster($masters);
+            $hooks->dispatchPostConstructor($cluster, 1);
+            $scenarios = array_values(array_filter(
+                $cluster->sent,
+                static fn (array $command): bool => ($command[3] ?? null) === 'CLUSTER',
+            ));
+            self::assertCount(1, $scenarios);
+            [$node, , , , $sub, $name, $seedWord, $clusterSeed, $everyWord, $every] = $scenarios[0];
+            self::assertSame([$masters[0], 'SCENARIO', 'SEED', 'EVERY', '25'], [$node, $sub, $seedWord, $everyWord, $every]);
+            self::assertContains($name, ['FAILOVER', 'RESHARD', 'RANDOM']);
+            $sequences[] = [$name, $clusterSeed];
+
+            // Another cluster client in the same run does not reconfigure it.
+            $second = $this->cluster($masters);
+            $hooks->dispatchPostConstructor($second, 2);
+            self::assertNotContains('CLUSTER', array_merge(...$second->sent));
+        }
+        self::assertSame($sequences[0], $sequences[1]);
+        self::assertNotSame($sequences[0], $sequences[2]);
+    }
+
+    public function testTheClusterScenarioFollowsTheResetOnAClusterOnlyRun(): void
+    {
+        $hooks = $this->load(['cluster' => 'OFF']);
+        $hooks->setSeed(9);
+        $cluster = $this->cluster([['127.0.0.1', 7200]]);
+        $hooks->dispatchPostConstructor($cluster, 0);
+        self::assertSame([['127.0.0.1', 7200], 'DEBUG', 'EVIL', 'MODE', 'RESET'], $cluster->sent[1]);
+        self::assertSame([['127.0.0.1', 7200], 'DEBUG', 'EVIL', 'CLUSTER', 'OFF'], $cluster->sent[2]);
+    }
+
+    public function testAClusterScenarioRefusesASharedProxyWithoutReset(): void
+    {
+        putenv('EVILRESP_RESET=0');
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('dedicated proxy');
+        $this->load(['mode' => 'chaos', 'cluster' => 'RANDOM']);
+    }
+
     /** @return iterable<string, array{array<string, string>}> */
     public static function invalidChaosOptions(): iterable
     {
@@ -1031,6 +1083,9 @@ final class EvilrespHookTest extends TestCase
         yield 'manual' => [['chaos_min' => '5']];
         yield 'fresh seed without chaos' => [['fresh_seed' => '1']];
         yield 'invalid fresh seed' => [['mode' => 'chaos', 'fresh_seed' => 'random']];
+        yield 'unknown cluster scenario' => [['cluster' => 'STABLE,SPLIT_BRAIN']];
+        yield 'cluster_every without cluster' => [['cluster_every' => '10']];
+        yield 'zero cluster_every' => [['cluster' => 'RANDOM', 'cluster_every' => '0']];
     }
 
     /** @param array<string, string> $arguments */

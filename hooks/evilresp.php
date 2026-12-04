@@ -30,6 +30,18 @@ declare(strict_types=1);
  * stream uses EVILRESP_SEED or the run seed as its base; status-only checks do
  * not draw. Concrete seeds are retained in reproduction scripts.
  *
+ * Cluster topology simulation (either mode): --hook-arg
+ * evilresp.cluster=RANDOM (or a comma list of STABLE, PARTIAL, FAILOVER,
+ * MANUAL_FAILOVER, REPLICAS, RESHARD, RANDOM and OFF; one is drawn per run)
+ * sends `DEBUG EVIL CLUSTER SCENARIO <name> SEED <n>` once per run from the
+ * first cluster connection armed. The proxy then serves valid, evolving
+ * topologies (holes, failovers, loading replicas, migrations with ASK/MOVED/
+ * TRYAGAIN) that advance every evilresp.cluster_every commands (proxy default
+ * 100). The scenario is process-wide and its timeline counts from the
+ * command index the run's MODE RESET zeroes, so it needs a dedicated proxy
+ * per job and is refused with EVILRESP_RESET=0. To run it with no other
+ * faults, use mode=chaos with chaos_min=0 and chaos_max=0.
+ *
  * Point the fuzzer at the proxy, never at the upstream server. Both the RESP
  * mutations and the client's misbehavior on them are the point, so expect
  * exceptions, warnings and wrong replies in the report: the value is in
@@ -247,6 +259,13 @@ return static function (HookRegistry $hooks, array $arguments = []): void {
         }
     });
 
+    if ($chaos->cluster !== [] && $env('EVILRESP_RESET') === '0') {
+        throw new InvalidArgumentException(
+            'evilresp.cluster needs the per-run MODE RESET: the scenario is process-wide and its timeline '
+            . 'counts from the proxy command index, so use a dedicated proxy per job instead of EVILRESP_RESET=0',
+        );
+    }
+
     $hooks->addLifecycleHook(
         'evilresp',
         new class(
@@ -288,6 +307,7 @@ return static function (HookRegistry $hooks, array $arguments = []): void {
              * @var array{
              *     seed: int, serial: int, evilSeed: int, mode: string,
              *     probability: string, topology: string, summary: string, settings: array<string, string>,
+             *     cluster: ?string, clusterSeed: int,
              * }|null
              */
             private ?array $plan = null;
@@ -304,6 +324,9 @@ return static function (HookRegistry $hooks, array $arguments = []): void {
              * @var WeakMap<object, array<string, array{serial: int, seed: int}>>
              */
             private WeakMap $armingSeeds;
+
+            /** Plan serial whose cluster scenario has been sent; it is process-wide, so once per run. */
+            private int $scenarioSerial = 0;
 
             /** Plan serial whose MODE RESET has been sent, so it is sent once per run. */
             private int $resetSerial = 0;
@@ -442,7 +465,8 @@ return static function (HookRegistry $hooks, array $arguments = []): void {
                             ? ($snapshot !== null && $snapshot['serial'] === $plan['serial'] && $snapshot['status'] === $status)
                             : $this->matchesStatus($status, $client, $plan);
                         if (!$matches
-                            || $this->resetPending($plan)) {
+                            || $this->resetPending($plan)
+                            || $this->scenarioPending($client, $plan)) {
                             $this->arm($client, $node, $plan);
                         }
                         $reached++;
@@ -493,6 +517,7 @@ return static function (HookRegistry $hooks, array $arguments = []): void {
              * @return array{
              *     seed: int, serial: int, evilSeed: int, mode: string,
              *     probability: string, topology: string, summary: string, settings: array<string, string>,
+             *     cluster: ?string, clusterSeed: int,
              * }
              */
             private function plan(): array
@@ -518,7 +543,15 @@ return static function (HookRegistry $hooks, array $arguments = []): void {
                     'topology' => $this->chaos->enabled ? '0.00' : $this->percent($random, $this->topology),
                     'summary' => '',
                     'settings' => $this->options?->draw($this->hooks->randomizer('evilresp-options')) ?? [],
+                    'cluster' => null,
+                    'clusterSeed' => 0,
                 ];
+                if ($this->chaos->cluster !== []) {
+                    /* Its own stream, so enabling it leaves the other draws unchanged. */
+                    $clusterRandom = $this->hooks->randomizer('evilresp-cluster');
+                    $plan['cluster'] = $this->chaos->cluster[$clusterRandom->getInt(0, count($this->chaos->cluster) - 1)];
+                    $plan['clusterSeed'] = $clusterRandom->getInt(0, PHP_INT_MAX);
+                }
                 if ($this->chaos->freshSeed) {
                     $this->seedRandom = new Randomizer(new Xoshiro256StarStar(
                         hash('sha256', $plan['evilSeed'] . "\0evilresp-seeds", true),
@@ -550,6 +583,10 @@ return static function (HookRegistry $hooks, array $arguments = []): void {
                 if ($this->chaos->freshSeed) {
                     $plan['summary'] .= ' fresh_seed=1 (seed is the sequence base)';
                 }
+                if ($plan['cluster'] !== null) {
+                    $plan['summary'] .= " cluster={$plan['cluster']} cluster_seed={$plan['clusterSeed']}"
+                        . ($this->chaos->clusterEvery === null ? '' : " cluster_every={$this->chaos->clusterEvery}");
+                }
                 fwrite(STDERR, "evilresp: {$plan['summary']}\n");
 
                 return $this->plan = $plan;
@@ -565,13 +602,14 @@ return static function (HookRegistry $hooks, array $arguments = []): void {
              * match a run in which the client sent anything before its
              * first logged command.
              *
-             * @param array{serial: int, evilSeed: int, mode: string, probability: string, topology: string, summary: string, settings: array<string, string>} $plan
+             * @param array{serial: int, evilSeed: int, mode: string, probability: string, topology: string, summary: string, settings: array<string, string>, cluster: ?string, clusterSeed: int} $plan
              */
             private function replayArming(array $plan): void
             {
                 ScriptLogger::comment("phase=setup fault-schedule evilresp: {$plan['summary']}");
                 ScriptLogger::comment('evilresp: the run armed the proxy from postConstructor; replayed here');
                 $first = true;
+                $scenario = $plan['cluster'] !== null;
                 foreach ($this->clients as $client => $state) {
                     if ($state['plan'] !== $plan['serial']) {
                         continue;
@@ -587,7 +625,9 @@ return static function (HookRegistry $hooks, array $arguments = []): void {
                         if (!$first && $node === null) {
                             ScriptLogger::log($client, 'close', []);
                         }
-                        foreach ($this->commands($client, $nodePlan, $first && $this->reset) as $command) {
+                        $sendScenario = $scenario && $this->cluster($client);
+                        $scenario = $scenario && !$sendScenario;
+                        foreach ($this->commands($client, $nodePlan, $first && $this->reset, $sendScenario) as $command) {
                             $arguments = $this->wireArguments($command);
                             ScriptLogger::log($client, 'rawCommand', $node === null ? $arguments : [$node, ...$arguments]);
                         }
@@ -764,7 +804,7 @@ return static function (HookRegistry $hooks, array $arguments = []): void {
 
             /**
              * @param array{string, int}|null $node
-             * @param array{serial: int, evilSeed: int, mode: string, probability: string, topology: string, settings: array<string, string>} $plan
+             * @param array{serial: int, evilSeed: int, mode: string, probability: string, topology: string, settings: array<string, string>, cluster: ?string, clusterSeed: int} $plan
              */
             private function arm(Redis|RedisCluster|Relay\Relay|Relay\Cluster $client, ?array $node, array $plan): void
             {
@@ -777,7 +817,8 @@ return static function (HookRegistry $hooks, array $arguments = []): void {
                     $seeds[$this->nodeKey($node)] = ['serial' => $plan['serial'], 'seed' => $plan['evilSeed']];
                     $this->armingSeeds[$client] = $seeds;
                 }
-                foreach ($this->commands($client, $plan, $this->resetPending($plan)) as $command) {
+                $scenario = $this->scenarioPending($client, $plan);
+                foreach ($this->commands($client, $plan, $this->resetPending($plan), $scenario) as $command) {
                     $reply = $this->send($client, $node, $command);
                     $accepted = $command[0] === 'CHAOS'
                         ? $this->chaos->acceptsFingerprint($reply)
@@ -793,6 +834,9 @@ return static function (HookRegistry $hooks, array $arguments = []): void {
                     }
                     if ($command[0] === 'MODE' && ($command[1] ?? '') === 'RESET') {
                         $this->resetSerial = $plan['serial'];
+                    }
+                    if ($command[0] === 'CLUSTER') {
+                        $this->scenarioSerial = $plan['serial'];
                     }
                 }
                 if ($this->chaos->enabled) {
@@ -817,18 +861,32 @@ return static function (HookRegistry $hooks, array $arguments = []): void {
             /**
              * The DEBUG EVIL subcommands that put one connection on the plan.
              *
-             * @param array{evilSeed: int, mode: string, probability: string, topology: string, settings: array<string, string>} $plan
+             * @param array{evilSeed: int, mode: string, probability: string, topology: string, settings: array<string, string>, cluster: ?string, clusterSeed: int} $plan
              * @param bool $reset Lead with MODE RESET: once per run, from
              *        whichever connection is armed first, it zeroes the
              *        proxy's command index so mutation choices line up on a
              *        rerun.
+             * @param bool $scenario Configure the process-wide cluster
+             *        simulation; its timeline starts at the reset index.
              * @return list<list<string>>
              */
-            private function commands(Redis|RedisCluster|Relay\Relay|Relay\Cluster $client, array $plan, bool $reset): array
-            {
+            private function commands(
+                Redis|RedisCluster|Relay\Relay|Relay\Cluster $client,
+                array $plan,
+                bool $reset,
+                bool $scenario = false,
+            ): array {
                 $commands = [];
                 if ($reset) {
                     $commands[] = ['MODE', 'RESET'];
+                }
+                if ($scenario && $plan['cluster'] !== null) {
+                    $commands[] = $plan['cluster'] === 'OFF'
+                        ? ['CLUSTER', 'OFF']
+                        : [
+                            'CLUSTER', 'SCENARIO', $plan['cluster'], 'SEED', (string) $plan['clusterSeed'],
+                            ...($this->chaos->clusterEvery === null ? [] : ['EVERY', (string) $this->chaos->clusterEvery]),
+                        ];
                 }
                 if ($this->chaos->enabled) {
                     $commands[] = ['CHAOS', $plan['probability'], 'SEED', (string) $plan['evilSeed'], 'HASH', $this->chaos->hash];
@@ -858,6 +916,12 @@ return static function (HookRegistry $hooks, array $arguments = []): void {
             private function resetPending(array $plan): bool
             {
                 return $this->reset && $this->resetSerial !== $plan['serial'];
+            }
+
+            /** @param array{serial: int, cluster: ?string} $plan */
+            private function scenarioPending(Redis|RedisCluster|Relay\Relay|Relay\Cluster $client, array $plan): bool
+            {
+                return $plan['cluster'] !== null && $this->cluster($client) && $this->scenarioSerial !== $plan['serial'];
             }
 
             /**

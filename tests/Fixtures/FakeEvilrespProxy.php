@@ -43,6 +43,9 @@ final class FakeEvilrespProxy
                 break;
             case 'STATUS':
                 return $this->status;
+            case 'CLUSTER':
+                // Process-wide in the proxy and absent from STATUS.
+                return true;
             case 'SEED':
                 $fields['seed'] = $subcommand[1];
                 break;
