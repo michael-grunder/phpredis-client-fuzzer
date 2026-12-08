@@ -28,7 +28,7 @@ final class HarnessOptions
     private const SINGLE = [
         'jobs', 'php', 'php-ini', 'php2', 'php-ini2', 'reduce', 'steps', 'seed', 'output', 'run-log', 'runs',
         'seconds', 'reproducers', 'trace-timeout', 'reduce-timeout', 'run-timeout',
-        'port-select', 'capture', 'asan-runtime',
+        'port-select', 'capture', 'asan-runtime', 'evilresp-upstream', 'evilresp-binary',
     ];
 
     /**
@@ -73,6 +73,8 @@ final class HarnessOptions
         public readonly string $portSelect,
         public readonly array $ports,
         public readonly bool $isolatePorts,
+        public readonly ?string $evilrespUpstream,
+        public readonly string $evilrespBinary,
         public readonly bool $asan,
         public readonly ?string $asanRuntime,
         public readonly bool $rr,
@@ -273,8 +275,25 @@ final class HarnessOptions
         if (!$compatibility && (isset($values['php2']) || isset($values['php-ini2']) || isset($lists['php-args2']))) {
             throw new \InvalidArgumentException('Second PHP startup options require --capture=compatibility');
         }
-        if ($compatibility && isset($lists['port'])) {
-            throw new \InvalidArgumentException('Compatibility provisions private targets; do not pass --port');
+        if ($compatibility && (isset($lists['port']) || isset($values['evilresp-upstream']))) {
+            throw new \InvalidArgumentException('Compatibility provisions private targets; do not pass --port or --evilresp-upstream');
+        }
+
+        $upstream = $values['evilresp-upstream'] ?? null;
+        if ($upstream !== null) {
+            if (trim($upstream) === '') {
+                throw new \InvalidArgumentException('--evilresp-upstream needs a cluster seed endpoint');
+            }
+            if (isset($lists['port']) || isset($flags['isolate-ports']) || isset($values['port-select'])) {
+                throw new \InvalidArgumentException(
+                    '--evilresp-upstream supplies {port}; remove --port, --port-select and --isolate-ports',
+                );
+            }
+            if (!$help && !(new CommandTemplate($command))->uses('port')) {
+                throw new \InvalidArgumentException('--evilresp-upstream requires {port} in the worker command');
+            }
+        } elseif (isset($values['evilresp-binary'])) {
+            throw new \InvalidArgumentException('--evilresp-binary requires --evilresp-upstream');
         }
 
         return new self(
@@ -297,6 +316,8 @@ final class HarnessOptions
             portSelect: $portSelect,
             ports: self::portList($lists['port'] ?? []),
             isolatePorts: isset($flags['isolate-ports']),
+            evilrespUpstream: $upstream,
+            evilrespBinary: $values['evilresp-binary'] ?? 'evilresp',
             asan: $asan,
             asanRuntime: $values['asan-runtime'] ?? null,
             rr: isset($flags['rr']) || $rrChaos,

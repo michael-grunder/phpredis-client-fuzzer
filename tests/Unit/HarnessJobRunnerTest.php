@@ -25,6 +25,82 @@ final class HarnessJobRunnerTest extends TestCase
 {
     private string $root = '';
 
+    public function testEachRunOwnsItsReadyProxyPortAndReleasesItsChild(): void
+    {
+        if (!function_exists('posix_kill')) {
+            self::markTestSkipped('checking foreground proxy PIDs requires posix');
+        }
+        $root = $this->workspace();
+        $proxy = $root . '/evilresp';
+        file_put_contents($proxy, <<<'SH'
+#!/bin/sh
+[ "$*" = "--proxy localhost:8000 --auto-port --ready-json" ] || exit 1
+port=$((20000 + $$ % 30000))
+echo "$$" >&2
+printf '{"version":1,"mode":"cluster","seed":"127.0.0.1:%d","seed_port":%d}\n' "$port" "$port"
+exec sleep 60
+SH);
+        chmod($proxy, 0755);
+        $worker = $root . '/port.php';
+        file_put_contents($worker, '<?php echo $argv[1];');
+        $runner = $this->runner($root, [
+            '--evilresp-upstream=localhost:8000', '--evilresp-binary=' . $proxy,
+            '--keep-work',
+        ], [$worker, '{port}']);
+
+        try {
+            $first = $runner->spawn(0, null, 41);
+            $second = $runner->spawn(1, null, 42);
+            self::assertNotSame($first->port, $second->port);
+            $firstPid = (int) file_get_contents($first->workDir . '/evilresp.log');
+            $secondPid = (int) file_get_contents($second->workDir . '/evilresp.log');
+            $this->await($runner, $first);
+            self::assertFalse(posix_kill($firstPid, 0));
+            self::assertTrue(posix_kill($secondPid, 0));
+            self::assertSame((string) $first->port, file_get_contents($first->workDir . '/stdout.log'));
+
+            $trial = $runner->rerun($first->seed, $first->port, 1, 3, false);
+            $ready = json_decode((string) file_get_contents($trial->workDir . '/evilresp-ready.json'), true);
+            self::assertIsArray($ready);
+            self::assertSame($ready['seed_port'], (int) file_get_contents($trial->workDir . '/stdout.log'));
+            self::assertNotSame($firstPid, (int) file_get_contents($trial->workDir . '/evilresp.log'));
+            $runner->cleanup();
+            self::assertFalse(posix_kill($secondPid, 0));
+        } finally {
+            $runner->cleanup();
+        }
+    }
+
+    public function testStandaloneReadinessStopsProxyBeforeWorkerLaunch(): void
+    {
+        if (!function_exists('posix_kill')) {
+            self::markTestSkipped('checking foreground proxy PIDs requires posix');
+        }
+        $root = $this->workspace();
+        $proxy = $root . '/evilresp';
+        file_put_contents($proxy, <<<'SH'
+#!/bin/sh
+echo "$$" >&2
+echo '{"version":1,"mode":"standalone","seed":"127.0.0.1:8000","seed_port":8000}'
+exec sleep 60
+SH);
+        chmod($proxy, 0755);
+        $runner = $this->runner($root, [
+            '--evilresp-upstream=localhost:8000', '--evilresp-binary=' . $proxy,
+        ], [...$this->child(0), '{port}']);
+        try {
+            $runner->spawn(0, null, 41);
+            self::fail('a standalone proxy must not start a cluster worker');
+        } catch (\RuntimeException $error) {
+            self::assertStringContainsString('did not discover a cluster', $error->getMessage());
+            $dir = $root . '/work/run-00001';
+            self::assertFileDoesNotExist($dir . '/stdout.log');
+            self::assertFalse(posix_kill((int) file_get_contents($dir . '/evilresp.log'), 0));
+        } finally {
+            $runner->cleanup();
+        }
+    }
+
     public function testCompatibilityLaunchesCoordinatorAndPreservesArtifacts(): void
     {
         $root = $this->workspace();

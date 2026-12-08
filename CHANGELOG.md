@@ -35,6 +35,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- `bin/harness --evilresp-upstream HOST:PORT` starts a private cluster proxy
+  per run, including reduction trials, and supplies its ready seed as `{port}`.
+  CLI and YAML accept the same options.
+
 - `hooks/evilresp.php` accepts `evilresp.shared=1` (in manual or chaos mode) to
   share one proxy across concurrent jobs: it skips `DEBUG EVIL MODE RESET` so
   jobs do not drop each other's connections, permits `evilresp.cluster` without

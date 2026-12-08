@@ -1470,9 +1470,34 @@ vendor/bin/harness \
 ```
 
 Placeholders in the template are replaced for every run: `{port}` (a port drawn
-from `--port`), `{steps}` (the current step budget), `{seed}` (the run's seed,
-also appended as `--seed=N` when the template does not set it), `{job}` (the job
+from `--port` or assigned by evilresp), `{steps}` (the current step budget),
+`{seed}` (the run's seed, also appended as `--seed=N` when the template does not set it), `{job}` (the job
 slot, `0 .. jobs-1`), and `{run}` (the global run counter).
+
+Use `--evilresp-upstream HOST:PORT` to start a fresh foreground cluster proxy
+for each worker. Set the worker host to `127.0.0.1` (the default) and use
+`{port}` wherever the worker needs the proxy seed.
+
+```bash
+bin/harness --jobs=2 --runs=4 --seed=4100 --evilresp-upstream=127.0.0.1:8000 -- \
+    bin/tester --client=redis-cluster --port={port} --commands=get,exists --steps=64
+```
+
+The equivalent YAML option is `harness.evilresp-upstream`. It replaces the
+static port pool. Each job has its own listeners and topology timeline, while
+all jobs share the disposable upstream cluster and its data. The harness runs
+`evilresp --proxy HOST:PORT --auto-port --ready-json`, waits up to 30 seconds
+for a version 1 cluster readiness record, then passes its seed port to the
+worker. A standalone discovery result stops the campaign. Use
+`--evilresp-binary PATH` to select a build outside PATH. Each proxy defaults
+to one Tokio worker thread unless `TOKIO_WORKER_THREADS` is already set.
+
+The harness stops the proxy when the worker finishes or the campaign is
+interrupted. Reduction trials also get fresh proxies. Captures and retained
+work directories include `evilresp-ready.json` (all listener mappings) and
+`evilresp.log`. To reuse a captured worker command, start a fresh proxy against
+the same upstream with `--listen 127.0.0.1:<captured-port>` first. Its listener
+range must be free.
 
 `--php` picks the interpreter; `--php-args` adds startup arguments in front of
 the fuzzer script, so `--php /usr/bin/php --php-args -drelay.maxmemory=1g` runs

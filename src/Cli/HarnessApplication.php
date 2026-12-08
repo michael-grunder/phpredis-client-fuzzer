@@ -102,8 +102,8 @@ final class HarnessApplication
 
         $core = $this->resolveCorePattern($options);
 
-        if ($template->uses('port') && $options->ports === []) {
-            throw new \RuntimeException('the command uses {port} but no --port was given');
+        if ($template->uses('port') && $options->ports === [] && $options->evilrespUpstream === null) {
+            throw new \RuntimeException('the command uses {port}; supply --port or --evilresp-upstream');
         }
         if ($options->reduce === 'steps' && !$template->uses('steps')) {
             throw new \RuntimeException('--reduce steps requires the command to contain {steps}');
@@ -317,8 +317,12 @@ final class HarnessApplication
             'php args: ' . ($phpArgs === [] ? '(none)' : ReproStore::formatCommand($phpArgs)),
             'jobs: ' . $options->jobs,
             'steps: ' . $options->steps,
-            'ports: ' . ($options->ports === [] ? '(none)' : implode(', ', $options->ports)),
-            'port select: ' . $options->portSelect . ($options->isolatePorts ? ' (isolated)' : ' (shared)'),
+            ...($options->evilrespUpstream === null ? [
+                'ports: ' . ($options->ports === [] ? '(none)' : implode(', ', $options->ports)),
+                'port select: ' . $options->portSelect . ($options->isolatePorts ? ' (isolated)' : ' (shared)'),
+            ] : [
+                'per-job evilresp: ' . $options->evilrespBinary . ' --proxy ' . $options->evilrespUpstream,
+            ]),
             'asan: ' . ($this->asan === null ? 'disabled' : json_encode($this->asan->environment, JSON_UNESCAPED_SLASHES)),
             'rr: ' . ($rrBinary ?? 'disabled') . ($options->rrChaos ? ' --chaos' : ''),
             'detach: ' . ($setsid ?? 'no (runs share the harness process group)'),
@@ -480,7 +484,7 @@ Usage:
 
 The template is a normal fuzzer command line. These placeholders are
 substituted per run:
-  {port}   a port chosen from --port
+  {port}   a port chosen from --port or the per-run evilresp seed port
   {steps}  the current step budget (see --steps / --reduce)
   {seed}   the seed for this run (also appended as --seed=N when absent)
   {job}    the job slot index (0 .. jobs-1)
@@ -513,6 +517,10 @@ Harness options:
   --port P [P ...]      One or more Redis ports; also accepts --port=P,P
                         With {port}, all ports must pass a startup PING using
                         the worker's --host/--username/--password (1s timeout).
+  --evilresp-upstream HOST:PORT
+                        Start a private evilresp cluster proxy per run and pass
+                        its loopback seed as {port}. Use a disposable upstream.
+  --evilresp-binary PATH  Proxy executable (default: evilresp on PATH)
   --port-select MODE    cycle (round-robin, default) or random
   --isolate-ports       Never hand one port to two running jobs at once
   --steps N             Step budget substituted for {steps} (default: 5000)

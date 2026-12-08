@@ -121,7 +121,7 @@ final class ReproStore
     {
         $dir = $this->allocate($root);
 
-        foreach (['stdout.log', 'stderr.log'] as $log) {
+        foreach (['stdout.log', 'stderr.log', 'evilresp-ready.json', 'evilresp.log'] as $log) {
             Fs::move($job->workDir . '/' . $log, $dir . '/' . $log);
         }
         if ($job->traceDir !== null && is_dir($job->traceDir)) {
@@ -159,7 +159,7 @@ final class ReproStore
         $sub = $dir . '/minimized';
         Fs::ensureDir($sub);
 
-        foreach (['stdout.log', 'stderr.log'] as $log) {
+        foreach (['stdout.log', 'stderr.log', 'evilresp-ready.json', 'evilresp.log'] as $log) {
             Fs::move($outcome->workDir . '/' . $log, $sub . '/' . $log);
         }
         $traceProblem = RrTrace::problem($outcome->traceDir);

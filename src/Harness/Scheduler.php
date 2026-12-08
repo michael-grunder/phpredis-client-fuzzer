@@ -99,6 +99,9 @@ final class Scheduler
             $this->runner->cleanup();
             $this->active = [];
             $this->view->render($this->stats, $this->snapshot());
+        } catch (\Throwable $error) {
+            $this->stopping = true; // Retain logs for the failed infrastructure.
+            throw $error;
         } finally {
             $this->runner->setHeartbeat(null);
             $this->view->stop();
@@ -393,9 +396,7 @@ final class Scheduler
                     $this->ports->release($port);
                 }
                 unset($this->slots[$slot]);
-                $this->view->note('spawn failed: ' . $exception->getMessage());
-                $this->stopping = true;
-                return;
+                throw $exception;
             }
 
             $this->active[] = $job;

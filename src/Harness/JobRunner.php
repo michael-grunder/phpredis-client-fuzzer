@@ -21,6 +21,7 @@ final class JobRunner
     private array $processes = [];
 
     private readonly PhpStartupTemplate $startup;
+    private readonly ?EvilrespProxies $proxies;
 
     /** @var (\Closure(): void)|null */
     private ?\Closure $heartbeat = null;
@@ -50,6 +51,8 @@ final class JobRunner
         private readonly ?AsanRuntime $asan = null,
     ) {
         $this->startup = $startup ?? new PhpStartupTemplate($phpArgs, $options->phpIni);
+        $this->proxies = $options->evilrespUpstream === null ? null
+            : new EvilrespProxies($options->evilrespBinary, $options->evilrespUpstream);
         Fs::ensureDir($this->workRoot);
     }
 
@@ -78,9 +81,9 @@ final class JobRunner
 
         $traceDir = $this->options->rr ? $workDir . '/rr-trace' : null;
         $startup = $this->startup->render($seed, $workDir);
-        $argv = $this->buildArgv($port, $steps, $seed, $slot, $id, $traceDir, $startup['args']);
-
-        $process = $this->open($argv, $workDir, $startup['args']);
+        [$process, $argv, $port] = $this->launch(
+            $workDir, $port, $steps, $seed, $slot, $id, $traceDir, $startup['args'],
+        );
         $status = proc_get_status($process);
 
         $job = new Job(
@@ -112,6 +115,7 @@ final class JobRunner
             return;
         }
 
+        $this->proxies?->check($job->workDir);
         $terminated = false;
         $status = $this->status($job);
         if ($status['running'] === true) {
@@ -185,14 +189,15 @@ final class JobRunner
 
         $traceDir = $withRr && $this->rrBinary !== null ? $workDir . '/rr-trace' : null;
         $startup = $this->startup->render($seed, $workDir);
-        $argv = $this->buildArgv($port, $steps, $seed, 0, $id, $traceDir, $startup['args']);
-
+        [$process] = $this->launch(
+            $workDir, $port, $steps, $seed, 0, $id, $traceDir, $startup['args'],
+        );
         $started = microtime(true);
-        $process = $this->open($argv, $workDir, $startup['args']);
         $deadline = $started + max(1.0, $timeout);
 
         $status = proc_get_status($process);
         while ($status['running'] === true) {
+            $this->proxies?->check($workDir);
             if (microtime(true) > $deadline) {
                 proc_terminate($process, 15);
                 $grace = microtime(true) + 1.0;
@@ -220,6 +225,7 @@ final class JobRunner
             usleep(20_000);
             $status = proc_get_status($process);
         }
+        $this->proxies?->check($workDir);
         $this->close($process);
         $this->heartbeat?->__invoke();
 
@@ -515,6 +521,10 @@ final class JobRunner
             'run' => $job->id,
             'seed' => $job->seed,
             'port' => $job->port,
+            ...($this->proxies === null ? [] : [
+                'evilresp_upstream' => $this->options->evilrespUpstream,
+                'evilresp_binary' => $this->options->evilrespBinary,
+            ]),
             'steps' => $job->steps,
             'signal' => $verdict->signal,
             'signal_name' => $verdict->signal !== null
@@ -624,6 +634,24 @@ final class JobRunner
     }
 
     /**
+     * @param list<string> $phpArgs
+     * @return array{resource, list<string>, ?int}
+     */
+    private function launch(
+        string $workDir, ?int $port, int $steps, int $seed, int $slot,
+        int $id, ?string $traceDir, array $phpArgs,
+    ): array {
+        $port = $this->proxies?->start($workDir, $this->heartbeat) ?? $port;
+        try {
+            $argv = $this->buildArgv($port, $steps, $seed, $slot, $id, $traceDir, $phpArgs);
+            return [$this->open($argv, $workDir, $phpArgs), $argv, $port];
+        } catch (\Throwable $error) {
+            $this->proxies?->stop($workDir);
+            throw $error;
+        }
+    }
+
+    /**
      * @param list<string> $argv
      * @param list<string> $phpArgs
      * @return resource
@@ -670,6 +698,7 @@ final class JobRunner
         foreach ($this->processes as $child) {
             $this->kill($child, true);
         }
+        $this->proxies?->cleanup();
     }
 
     /** @param array{process: resource, pid: int, directory: string} $child */
@@ -688,6 +717,7 @@ final class JobRunner
         $id = (int) $process;
         $this->kill($this->processes[$id], false);
         @proc_close($process);
+        $this->proxies?->stop($this->processes[$id]['directory']);
         unset($this->processes[$id]);
     }
 
