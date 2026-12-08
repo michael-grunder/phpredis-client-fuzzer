@@ -495,9 +495,15 @@ comma list of `STABLE`, `PARTIAL`, `FAILOVER`, `MANUAL_FAILOVER`, `REPLICAS`,
 the hook sends `DEBUG EVIL CLUSTER SCENARIO <name> SEED <n>` from the first
 cluster connection it arms, with the seed drawn from the run seed. The scenario
 applies to the whole proxy process, and its timeline counts from the command
-index that `MODE RESET` zeroes. Each job therefore needs its own proxy, and
-the hook refuses the option when `EVILRESP_RESET=0`. Use `mode=chaos` with
-`chaos_min=0` and `chaos_max=0` to run the simulation with no other faults.
+index that `MODE RESET` zeroes. By default each job therefore needs its own
+proxy, and the hook refuses `evilresp.cluster` when `EVILRESP_RESET=0`. Add
+`--hook-arg=evilresp.shared=1` (also accepts `0`, `true`, `false`; works in
+either mode, with or without `evilresp.cluster`) to share one proxy across
+concurrent jobs: it skips `MODE RESET` so jobs do not drop each other's
+connections, and permits `evilresp.cluster` when replay comes from outside the
+proxy (for example `bin/harness --rr`). Combining `evilresp.shared=1` with a
+non-zero `EVILRESP_RESET` is rejected. Use `mode=chaos` with `chaos_min=0` and
+`chaos_max=0` to run the simulation with no other faults.
 
 Point the fuzzer at the proxy, not at the upstream server; the hook fails at
 arming if the target answers `DEBUG EVIL` like a plain Redis or Valkey. The

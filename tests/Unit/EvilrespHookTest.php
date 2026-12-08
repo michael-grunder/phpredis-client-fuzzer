@@ -1070,6 +1070,116 @@ final class EvilrespHookTest extends TestCase
         $this->load(['mode' => 'chaos', 'cluster' => 'RANDOM']);
     }
 
+    public function testSharedOptionAllowsClusterScenariosWithoutResetInChaosMode(): void
+    {
+        $hooks = $this->load([
+            'mode' => 'chaos',
+            'chaos_min' => '0',
+            'chaos_max' => '0',
+            'fresh_seed' => '1',
+            'cluster' => 'RANDOM,FAILOVER',
+            'cluster_every' => '50',
+            'shared' => '1',
+        ]);
+        $hooks->setSeed(19);
+        $masters = [['127.0.0.1', 7200], ['127.0.0.1', 7201]];
+        $cluster = $this->cluster($masters);
+        $hooks->dispatchPostConstructor($cluster, 0);
+
+        $subcommands = array_map(
+            static fn (array $call): array => array_slice($call, 1),
+            $cluster->sent,
+        );
+        foreach ($subcommands as $command) {
+            self::assertNotSame(['DEBUG', 'EVIL', 'MODE', 'RESET'], $command);
+        }
+        $scenarios = array_values(array_filter(
+            $cluster->sent,
+            static fn (array $command): bool => ($command[3] ?? null) === 'CLUSTER',
+        ));
+        self::assertCount(1, $scenarios);
+        self::assertSame($masters[0], $scenarios[0][0]);
+        self::assertSame(['SCENARIO', 'EVERY', '50'], [
+            $scenarios[0][4],
+            $scenarios[0][8],
+            $scenarios[0][9],
+        ]);
+
+        // Reconnect and second cluster client still skip MODE RESET and CLUSTER.
+        $second = $this->cluster($masters);
+        $hooks->dispatchPostConstructor($second, 1);
+        foreach ($second->sent as $call) {
+            self::assertNotSame(['DEBUG', 'EVIL', 'MODE', 'RESET'], array_slice($call, 1));
+            self::assertNotSame('CLUSTER', $call[3] ?? null);
+        }
+
+        $path = sys_get_temp_dir() . '/evilresp-shared-cluster-' . uniqid('', true) . '.php';
+        try {
+            ScriptLogger::init($path, clients: [$cluster]);
+            $hooks->recordScriptSetup();
+            ScriptLogger::finish();
+            $script = file_get_contents($path);
+            self::assertIsString($script);
+            self::assertStringContainsString('reset=no', $script);
+            self::assertStringContainsString('shared=1', $script);
+            self::assertStringNotContainsString("'RESET'", $script);
+            self::assertStringContainsString("'CLUSTER'", $script);
+        } finally {
+            ScriptLogger::finish();
+            @unlink($path);
+        }
+    }
+
+    public function testSharedOptionWorksInManualModeAndWithoutCluster(): void
+    {
+        $manualCluster = $this->load([
+            'cluster' => 'PARTIAL',
+            'shared' => 'true',
+        ]);
+        $manualCluster->setSeed(11);
+        $cluster = $this->cluster([['127.0.0.1', 7200]]);
+        $manualCluster->dispatchPostConstructor($cluster, 0);
+        self::assertSame(['DEBUG', 'EVIL', 'STATUS'], array_slice($cluster->sent[0], 1));
+        self::assertSame('CLUSTER', $cluster->sent[1][3]);
+        self::assertSame('PARTIAL', $cluster->sent[1][5]);
+
+        putenv('EVILRESP_RESET=0');
+        $withEnvResetOff = $this->load([
+            'mode' => 'chaos',
+            'cluster' => 'RESHARD',
+            'shared' => '1',
+        ]);
+        $withEnvResetOff->setSeed(12);
+        $cluster2 = $this->cluster([['127.0.0.1', 7200]]);
+        $withEnvResetOff->dispatchPostConstructor($cluster2, 0);
+        self::assertSame('CLUSTER', $cluster2->sent[1][3]);
+
+        putenv('EVILRESP_RESET');
+        $standalone = $this->standalone();
+        $sharedManual = $this->load(['shared' => '1']);
+        $sharedManual->setSeed(13);
+        $sharedManual->dispatchPostConstructor($standalone, 0);
+        foreach ($standalone->sent as $command) {
+            self::assertNotSame(['DEBUG', 'EVIL', 'MODE', 'RESET'], $command);
+        }
+    }
+
+    public function testSharedOptionRejectsConflictingResetEnvironment(): void
+    {
+        putenv('EVILRESP_RESET=1');
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('EVILRESP_RESET=1');
+        $this->load(['mode' => 'chaos', 'cluster' => 'RANDOM', 'shared' => '1']);
+    }
+
+    public function testSharedFalseStillRefusesClusterWithResetOff(): void
+    {
+        putenv('EVILRESP_RESET=0');
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('evilresp.shared=1');
+        $this->load(['mode' => 'chaos', 'cluster' => 'RANDOM', 'shared' => '0']);
+    }
+
     /** @return iterable<string, array{array<string, string>}> */
     public static function invalidChaosOptions(): iterable
     {
@@ -1083,6 +1193,7 @@ final class EvilrespHookTest extends TestCase
         yield 'manual' => [['chaos_min' => '5']];
         yield 'fresh seed without chaos' => [['fresh_seed' => '1']];
         yield 'invalid fresh seed' => [['mode' => 'chaos', 'fresh_seed' => 'random']];
+        yield 'invalid shared' => [['shared' => 'yes']];
         yield 'unknown cluster scenario' => [['cluster' => 'STABLE,SPLIT_BRAIN']];
         yield 'cluster_every without cluster' => [['cluster_every' => '10']];
         yield 'zero cluster_every' => [['cluster' => 'RANDOM', 'cluster_every' => '0']];

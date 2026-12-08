@@ -5,9 +5,9 @@ declare(strict_types=1);
 namespace Mgrunder\RedisClientTester\Hooks;
 
 /**
- * Hook-argument options: the server's CHAOS preset, plus the cluster
- * simulation scenario, which works in either mode. Manual controls remain
- * environment-driven.
+ * Hook-argument options: the server's CHAOS preset, plus shared-proxy and
+ * cluster simulation controls, which work in either mode. Manual fault
+ * controls remain environment-driven.
  */
 final readonly class EvilrespChaosOptions
 {
@@ -16,6 +16,7 @@ final readonly class EvilrespChaosOptions
     public int $maximum;
     public string $hash;
     public bool $freshSeed;
+    public bool $shared;
 
     /** @var list<string> DEBUG EVIL CLUSTER scenario candidates; OFF is a control. */
     public array $cluster;
@@ -31,7 +32,7 @@ final readonly class EvilrespChaosOptions
     {
         foreach ($arguments as $key => $value) {
             if (!in_array($key, [
-                'mode', 'chaos_min', 'chaos_max', 'hash', 'fresh_seed', 'cluster', 'cluster_every',
+                'mode', 'chaos_min', 'chaos_max', 'hash', 'fresh_seed', 'cluster', 'cluster_every', 'shared',
             ], true)) {
                 throw new \InvalidArgumentException("Unknown evilresp hook argument: {$key}");
             }
@@ -41,14 +42,11 @@ final readonly class EvilrespChaosOptions
             throw new \InvalidArgumentException('evilresp.mode must be manual or chaos');
         }
         $this->enabled = $mode === 'chaos';
-        if (!$this->enabled && array_diff(array_keys($arguments), ['mode', 'cluster', 'cluster_every']) !== []) {
+        if (!$this->enabled && array_diff(array_keys($arguments), ['mode', 'cluster', 'cluster_every', 'shared']) !== []) {
             throw new \InvalidArgumentException('evilresp chaos_min, chaos_max, hash and fresh_seed require mode=chaos');
         }
-        $freshSeed = strtolower($arguments['fresh_seed'] ?? '0');
-        if (!in_array($freshSeed, ['0', '1', 'false', 'true'], true)) {
-            throw new \InvalidArgumentException('evilresp.fresh_seed must be 0, 1, false or true');
-        }
-        $this->freshSeed = in_array($freshSeed, ['1', 'true'], true);
+        $this->freshSeed = self::boolean($arguments['fresh_seed'] ?? '0', 'fresh_seed');
+        $this->shared = self::boolean($arguments['shared'] ?? '0', 'shared');
         $this->minimum = self::temperature($arguments['chaos_min'] ?? '5', 'chaos_min');
         $this->maximum = self::temperature($arguments['chaos_max'] ?? '75', 'chaos_max');
         if ($this->minimum > $this->maximum) {
@@ -75,6 +73,18 @@ final readonly class EvilrespChaosOptions
         if (!in_array($this->hash, ['BLAKE3', 'TLSH'], true)) {
             throw new \InvalidArgumentException('evilresp.hash must be BLAKE3 or TLSH');
         }
+    }
+
+    private static function boolean(string $value, string $name): bool
+    {
+        $normalized = strtolower($value);
+        if (!in_array($normalized, ['0', '1', 'false', 'true'], true)) {
+            throw new \InvalidArgumentException(
+                "evilresp.{$name} must be 0, 1, false or true",
+            );
+        }
+
+        return in_array($normalized, ['1', 'true'], true);
     }
 
     /** Temperatures use hundredths, like the existing hook's percentages. */

@@ -35,6 +35,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- `hooks/evilresp.php` accepts `evilresp.shared=1` (in manual or chaos mode) to
+  share one proxy across concurrent jobs: it skips `DEBUG EVIL MODE RESET` so
+  jobs do not drop each other's connections, permits `evilresp.cluster` without
+  a dedicated proxy (for example under `rr`), and rejects conflicting non-zero
+  `EVILRESP_RESET` values.
+
 - `hooks/evilresp.php` accepts `evilresp.cluster` (scenario candidates, one
   drawn per run) and `evilresp.cluster_every`, driving evilresp's process-wide
   `DEBUG EVIL CLUSTER SCENARIO` topology simulation once per run after the

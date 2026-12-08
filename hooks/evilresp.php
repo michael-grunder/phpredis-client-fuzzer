@@ -38,9 +38,14 @@ declare(strict_types=1);
  * topologies (holes, failovers, loading replicas, migrations with ASK/MOVED/
  * TRYAGAIN) that advance every evilresp.cluster_every commands (proxy default
  * 100). The scenario is process-wide and its timeline counts from the
- * command index the run's MODE RESET zeroes, so it needs a dedicated proxy
- * per job and is refused with EVILRESP_RESET=0. To run it with no other
- * faults, use mode=chaos with chaos_min=0 and chaos_max=0.
+ * command index the run's MODE RESET zeroes, so by default it needs a
+ * dedicated proxy per job and is refused with EVILRESP_RESET=0. Add
+ * --hook-arg evilresp.shared=1 (either mode, with or without cluster) to
+ * share one proxy across concurrent jobs: it skips MODE RESET so jobs do not
+ * drop each other's connections, and permits evilresp.cluster when replay
+ * comes from outside the proxy (for example `rr record`). To run the cluster
+ * simulation with no other faults, use mode=chaos with chaos_min=0 and
+ * chaos_max=0.
  *
  * Point the fuzzer at the proxy, never at the upstream server. Both the RESP
  * mutations and the client's misbehavior on them are the point, so expect
@@ -259,10 +264,21 @@ return static function (HookRegistry $hooks, array $arguments = []): void {
         }
     });
 
-    if ($chaos->cluster !== [] && $env('EVILRESP_RESET') === '0') {
+    $resetEnv = $env('EVILRESP_RESET');
+    if ($chaos->shared && $resetEnv !== null && $resetEnv !== '0') {
         throw new InvalidArgumentException(
-            'evilresp.cluster needs the per-run MODE RESET: the scenario is process-wide and its timeline '
-            . 'counts from the proxy command index, so use a dedicated proxy per job instead of EVILRESP_RESET=0',
+            'evilresp.shared=1 cannot be combined with EVILRESP_RESET='
+            . $resetEnv
+            . ': MODE RESET disconnects every other client on the proxy',
+        );
+    }
+    if ($chaos->cluster !== [] && $resetEnv === '0' && !$chaos->shared) {
+        throw new InvalidArgumentException(
+            'evilresp.cluster needs the per-run MODE RESET: the scenario is '
+            . 'process-wide and its timeline counts from the proxy command '
+            . 'index, so use a dedicated proxy per job instead of '
+            . 'EVILRESP_RESET=0 (or pass evilresp.shared=1 when sharing a '
+            . 'proxy, e.g. under rr)',
         );
     }
 
@@ -277,7 +293,7 @@ return static function (HookRegistry $hooks, array $arguments = []): void {
             $list($env('EVILRESP_INCLUDE')),
             $list($env('EVILRESP_EXCLUDE')),
             $seed,
-            $env('EVILRESP_RESET') !== '0',
+            !$chaos->shared && $resetEnv !== '0',
             (int) $interval,
             $env('EVILRESP_VERBOSE') !== null,
             $chaos->enabled ? null : new EvilrespOptions(),
@@ -586,6 +602,9 @@ return static function (HookRegistry $hooks, array $arguments = []): void {
                 if ($plan['cluster'] !== null) {
                     $plan['summary'] .= " cluster={$plan['cluster']} cluster_seed={$plan['clusterSeed']}"
                         . ($this->chaos->clusterEvery === null ? '' : " cluster_every={$this->chaos->clusterEvery}");
+                }
+                if ($this->chaos->shared) {
+                    $plan['summary'] .= ' shared=1';
                 }
                 fwrite(STDERR, "evilresp: {$plan['summary']}\n");
 
