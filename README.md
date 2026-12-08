@@ -1054,7 +1054,9 @@ bin/sapi client --directory=/tmp/relay-soak -- \
 ```
 
 Add `serve --rr` to record the PHP server and its descendants, or `--rr-chaos`
-to also enable rr chaos scheduling. This requires `rr` on `PATH` and works with
+to also enable rr chaos scheduling. Use repeatable `--rr-env NAME=VALUE` to
+enable recording and set variables in the recorded server's environment.
+This requires `rr` on `PATH` and works with
 `--daemon`, `--json` and `--server-prefix`. The recording stays at
 `<server directory>/rr-trace`; `sapi info` prints that path during and after the
 run. On exit, the supervisor prints the path and a replay command, or explains
@@ -1758,6 +1760,21 @@ run can be matched to it by PID; the harness aborts at startup otherwise. Pass
 piped `core_pattern` (systemd-coredump and similar) is allowed but cores are not
 collected automatically. `--rr` requires the `rr` binary on `PATH`;
 `--rr-chaos` implies `--rr` and adds `rr record --chaos`.
+
+Use `--rr-env USE_ZEND_ALLOC=0 --rr-env 'RUN_LABEL=nightly build'` to enable
+recording and pass each assignment to `rr record -v`. In a campaign YAML file,
+put the assignments under `harness.rr-env`.
+
+```yaml
+harness:
+  rr-env:
+    - USE_ZEND_ALLOC=0
+    - 'RUN_LABEL=nightly build'
+```
+
+Values can be empty or contain spaces, commas and equals signs. For a repeated
+name, the last assignment wins, with CLI settings applied after YAML. These
+variables apply only to recorded runs and appear in saved recording commands.
 
 `--asan` (Linux) runs every child through `/usr/bin/env` with `LD_PRELOAD` set to
 GCC's `libasan.so` (or `--asan-runtime FILE`, which implies `--asan`; match the

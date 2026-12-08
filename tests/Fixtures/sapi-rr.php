@@ -21,6 +21,10 @@ if ($failure === 'incomplete' || $failure === 'fatal') {
 }
 file_put_contents($directory . '/argv.json', json_encode(array_slice($argv, 1), JSON_THROW_ON_ERROR));
 $arguments = array_slice($argv, ($argv[3] ?? '') === '--chaos' ? 4 : 3);
+while (($arguments[0] ?? '') === '-v') {
+    putenv($arguments[1]);
+    $arguments = array_slice($arguments, 2);
+}
 $executable = array_shift($arguments) ?? throw new RuntimeException('missing tracee');
 $pid = pcntl_fork();
 if ($pid < 0) {

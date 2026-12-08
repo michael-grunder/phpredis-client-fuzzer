@@ -544,6 +544,7 @@ Harness options:
                         SIGTERM then SIGKILL. Save these with --capture timeouts
   --rr                  Record each run with `rr record`
   --rr-chaos            Imply --rr and pass --chaos to it
+  --rr-env NAME=VALUE   Set a recorded process variable (repeatable, implies --rr)
   --trace-timeout N     Max seconds to wait for an rr trace to finalise (60).
                         A trace that never finalises is not a reproducer: the
                         run is parked under <output>/failed and counted as a

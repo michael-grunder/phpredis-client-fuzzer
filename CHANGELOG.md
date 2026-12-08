@@ -35,6 +35,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Add repeatable `--rr-env NAME=VALUE` to `bin/harness` and `bin/sapi serve`,
+  with `harness.rr-env` in YAML, to set variables in the recorded process.
+
 - `bin/harness --evilresp-upstream HOST:PORT` starts a private cluster proxy
   per run, including reduction trials, and supplies its ready seed as `{port}`.
   CLI and YAML accept the same options.

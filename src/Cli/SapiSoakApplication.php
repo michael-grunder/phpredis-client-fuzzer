@@ -49,8 +49,8 @@ final class SapiSoakApplication
                 throw new \InvalidArgumentException('expected serve, client, info or list');
             }
             $options = Options::parse($arguments,
-                ['workers', 'directory', 'php-arg', 'php-ini', 'server-prefix', 'request-timeout', 'history', 'seed'],
-                ['help', 'daemon', 'no-tui', 'json', 'stop-on-worker-exit', 'heal', 'rr', 'rr-chaos', 'keep-work'], ['php-arg', 'server-prefix']);
+                ['workers', 'directory', 'php-arg', 'php-ini', 'server-prefix', 'request-timeout', 'history', 'seed', 'rr-env'],
+                ['help', 'daemon', 'no-tui', 'json', 'stop-on-worker-exit', 'heal', 'rr', 'rr-chaos', 'keep-work'], ['php-arg', 'server-prefix', 'rr-env']);
             if ($options->has('help')) {
                 echo self::HELP;
                 return 0;
@@ -75,7 +75,8 @@ final class SapiSoakApplication
             if ($core->isPiped()) {
                 fwrite(STDERR, "warning: core_pattern pipes to a handler; core files cannot be collected automatically\n");
             }
-            $rr = $options->has('rr') || $options->has('rr-chaos');
+            $rrEnv = RrTrace::environment($options->repeated('rr-env', splitCommas: false));
+            $rr = $options->has('rr') || $options->has('rr-chaos') || $rrEnv !== [];
             $rrBinary = null;
             if ($rr) {
                 foreach (explode(PATH_SEPARATOR, getenv('PATH') ?: '') as $path) {
@@ -115,11 +116,13 @@ final class SapiSoakApplication
             $tag = $discovery->tag($directory);
             $published = false;
             $keepWork = $options->has('keep-work');
-            $trace = $rr ? $directory . '/rr-trace' : null;
+            $trace = null;
             $prefix = $options->repeated('server-prefix', splitCommas: false);
             if ($rrBinary) {
-                $prefix = [$rrBinary, 'record', '--output-trace-dir=' . $trace,
-                    ...($options->has('rr-chaos') ? ['--chaos'] : []), ...$prefix];
+                $trace = $directory . '/rr-trace';
+                $prefix = [...RrTrace::recordCommand(
+                    $rrBinary, $trace, $options->has('rr-chaos'), $rrEnv,
+                ), ...$prefix];
             }
             $started = true;
             $server = new Server($directory, $workers, 1, 0, $timeout, !$tui && !$json,
@@ -568,6 +571,7 @@ Server options:
   --server-prefix ARG   Repeatable wrapper token, e.g. valgrind
   --rr                  Record the PHP server process tree in DIRECTORY/rr-trace
   --rr-chaos            Enable rr chaos scheduling (implies --rr)
+  --rr-env NAME=VALUE   Set a recorded process variable (repeatable, implies --rr)
   --seed N              Seed for server startup templates (0)
   --request-timeout N   Readiness/healing/shutdown deadline in seconds (30)
   --history N           Recent completed requests in the TUI, 1..1000 (10)

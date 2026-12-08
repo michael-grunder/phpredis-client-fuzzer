@@ -376,6 +376,23 @@ PHP);
         self::assertSame('complete', $this->meta($job->reproDir)['rr_trace']);
     }
 
+    public function testRrPassesYamlAndCliEnvironmentToTheRecordedChild(): void
+    {
+        $root = $this->workspace();
+        $config = $root . '/rr.yaml';
+        file_put_contents($config, "harness:\n  rr-env: ['RR_FIRST=yaml', 'RR_EMPTY=']\n");
+        $child = $root . '/env.php';
+        file_put_contents($child, '<?php echo json_encode([getenv("RR_FIRST"), getenv("RR_EMPTY")]);');
+        $runner = $this->runner(
+            $root,
+            ['--config', $config, '--rr-env', 'RR_FIRST=a b,c=d', '--keep-work'],
+            [$child],
+            $this->fakeRr('ok'),
+        );
+        $job = $this->await($runner, $runner->spawn(0, null, 42));
+        self::assertSame('["a b,c=d",""]', file_get_contents($job->workDir . '/stdout.log'));
+    }
+
     public function testShutdownStillCapturesARunThatHadAlreadyFailed(): void
     {
         $root = $this->workspace();

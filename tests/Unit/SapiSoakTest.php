@@ -654,7 +654,9 @@ final class SapiSoakTest extends TestCase
     public function testRrTraceIsFinalisedAndReported(bool $daemon, bool $workerDeath): void
     {
         $this->fakeRr();
-        $connection = $this->startServer($daemon, ['--rr-chaos', '--json', '--stop-on-worker-exit']);
+        $connection = $this->startServer($daemon, [
+            '--rr-chaos', '--rr-env=RR_TEST=a b,c=d', '--json', '--stop-on-worker-exit',
+        ]);
         if ($daemon) {
             $this->daemon = $connection['pid'];
         }
@@ -666,7 +668,8 @@ final class SapiSoakTest extends TestCase
         self::assertSame($trace, $metadata['rr_trace']);
         $arguments = json_decode((string) file_get_contents($trace . '/argv.json'), true, 512, JSON_THROW_ON_ERROR);
         self::assertIsArray($arguments);
-        self::assertSame(['record', '--output-trace-dir=' . $trace, '--chaos'], array_slice($arguments, 0, 3));
+        self::assertSame(['record', '--output-trace-dir=' . $trace, '--chaos',
+            '-v', 'RR_TEST=a b,c=d'], array_slice($arguments, 0, 5));
         $process = $this->launch('rr-info', [dirname(__DIR__, 2) . '/bin/sapi', 'info']);
         self::assertSame(0, proc_close($process));
         self::assertStringContainsString('rr record directory: ' . $trace, (string) file_get_contents($this->directory . '/rr-info.out'));

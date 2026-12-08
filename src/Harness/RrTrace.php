@@ -24,6 +24,41 @@ final class RrTrace
     /** The header rr prints above its own stack dump when it dies. */
     private const BACKTRACE_MARKER = '=== Start rr backtrace:';
 
+    /**
+     * @param list<string> $assignments
+     * @return list<string> One NAME=VALUE per variable, later settings win.
+     */
+    public static function environment(array $assignments): array
+    {
+        $environment = [];
+        foreach ($assignments as $assignment) {
+            $equals = strpos($assignment, '=');
+            if ($equals === false || $equals === 0 || str_contains($assignment, "\0")) {
+                throw new \InvalidArgumentException('--rr-env requires NAME=VALUE with a nonempty name and no NUL bytes');
+            }
+            $environment[substr($assignment, 0, $equals)] = $assignment;
+        }
+        return array_values($environment);
+    }
+
+    /**
+     * @param list<string> $environment
+     * @return list<string>
+     */
+    public static function recordCommand(
+        string $binary, string $directory, bool $chaos, array $environment,
+    ): array {
+        $command = [$binary, 'record', '--output-trace-dir=' . $directory];
+        if ($chaos) {
+            $command[] = '--chaos';
+        }
+        foreach ($environment as $assignment) {
+            $command[] = '-v';
+            $command[] = $assignment;
+        }
+        return $command;
+    }
+
     /** A trace directory that exists and no longer holds the sentinel. */
     public static function isComplete(string $traceDir): bool
     {

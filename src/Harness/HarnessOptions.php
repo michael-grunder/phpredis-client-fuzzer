@@ -33,12 +33,10 @@ final class HarnessOptions
 
     /**
      * Options that take one value per occurrence and accumulate across them.
-     * Each value is split into argv tokens, so both
-     * `--php-args -dopcache.enable=0` and `--php-args="-d a=1 -d b=2"` work.
      *
      * @var list<string>
      */
-    private const APPEND = ['php-args', 'php-args2'];
+    private const APPEND = ['php-args', 'php-args2', 'rr-env'];
 
     /** Categories accepted by --capture. */
     public const CAPTURE_KINDS = ['crashes', 'sanitizers', 'leaks', 'memory', 'timeouts', 'failures', 'compatibility'];
@@ -49,6 +47,7 @@ final class HarnessOptions
     /**
      * @param list<string> $phpArgs2
      * @param list<string> $phpArgs
+     * @param list<string> $rrEnv
      * @param list<int> $ports
      * @param list<'crashes'|'sanitizers'|'leaks'|'memory'|'timeouts'|'failures'|'compatibility'> $capture
      * @param list<string> $command
@@ -79,6 +78,7 @@ final class HarnessOptions
         public readonly ?string $asanRuntime,
         public readonly bool $rr,
         public readonly bool $rrChaos,
+        public readonly array $rrEnv,
         public readonly array $capture,
         public readonly bool $keepWork,
         public readonly bool $noTui,
@@ -228,6 +228,8 @@ final class HarnessOptions
         }
 
         $rrChaos = isset($flags['rr-chaos']);
+        $rrEnv = RrTrace::environment($lists['rr-env'] ?? []);
+        $rr = isset($flags['rr']) || $rrChaos || $rrEnv !== [];
         $reduce = $values['reduce'] ?? null;
         if ($reduce !== null && $reduce !== 'steps') {
             throw new \InvalidArgumentException('only --reduce steps is supported');
@@ -239,8 +241,8 @@ final class HarnessOptions
         }
 
         $asan = isset($flags['asan']) || isset($values['asan-runtime']);
-        if ($asan && (isset($flags['rr']) || $rrChaos)) {
-            throw new \InvalidArgumentException('--asan and --rr/--rr-chaos must run in separate campaigns');
+        if ($asan && $rr) {
+            throw new \InvalidArgumentException('--asan and rr recording must run in separate campaigns');
         }
         $capture = self::captureList($values['capture'] ?? ($asan ? 'crashes,sanitizers' : 'crashes'));
 
@@ -266,7 +268,7 @@ final class HarnessOptions
         }
 
         $compatibility = in_array('compatibility', $capture, true);
-        if ($compatibility && ($asan || isset($flags['rr']) || $rrChaos || $reduce !== null)) {
+        if ($compatibility && ($asan || $rr || $reduce !== null)) {
             throw new \InvalidArgumentException('Compatibility uses its own minimizer; run --reduce, --asan and --rr in separate campaigns');
         }
         if (!$help && $compatibility && basename($command[0]) !== 'compatibility') {
@@ -320,8 +322,9 @@ final class HarnessOptions
             evilrespBinary: $values['evilresp-binary'] ?? 'evilresp',
             asan: $asan,
             asanRuntime: $values['asan-runtime'] ?? null,
-            rr: isset($flags['rr']) || $rrChaos,
+            rr: $rr,
             rrChaos: $rrChaos,
+            rrEnv: $rrEnv,
             capture: $capture,
             keepWork: isset($flags['keep-work']),
             noTui: isset($flags['no-tui']),

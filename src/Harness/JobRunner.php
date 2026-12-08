@@ -608,11 +608,9 @@ final class JobRunner
         }
 
         if ($this->rrBinary !== null && $traceDir !== null) {
-            $rr = [$this->rrBinary, 'record', '--output-trace-dir=' . $traceDir];
-            if ($this->options->rrChaos) {
-                $rr[] = '--chaos';
-            }
-
+            $rr = RrTrace::recordCommand(
+                $this->rrBinary, $traceDir, $this->options->rrChaos, $this->options->rrEnv,
+            );
             $child = [...$rr, ...$child];
         }
 

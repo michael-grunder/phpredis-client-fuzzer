@@ -6,6 +6,10 @@ shift                                   # "record"
 dir=${1#--output-trace-dir=}
 shift
 [ "$1" = "--chaos" ] && shift
+while [ "$1" = "-v" ]; do
+    export "$2" || exit 78
+    shift 2
+done
 mkdir -p "$dir"
 : > "$dir/incomplete"
 "$@"

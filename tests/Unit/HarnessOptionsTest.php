@@ -45,6 +45,13 @@ final class HarnessOptionsTest extends TestCase
         HarnessOptions::parse(['--asan', '--rr-chaos', '--', 'x']);
     }
 
+    public function testRrEnvironmentRequiresANamedAssignment(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('--rr-env requires NAME=VALUE');
+        HarnessOptions::parse(['--rr-env==unnamed', '--', 'x']);
+    }
+
     public function testPortAcceptsCommaSeparatedAndDeduplicates(): void
     {
         $options = HarnessOptions::parse(['--port=7000,7001,7000', '--', 'x']);
