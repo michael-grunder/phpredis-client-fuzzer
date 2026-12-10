@@ -14,12 +14,31 @@ final class Request
         private readonly string $token,
         private readonly float $timeout,
     ) {
-        if (preg_match('/\A127\.0\.0\.1:([0-9]+)\z/', $address, $match) !== 1
-            || (int) $match[1] < 1 || (int) $match[1] > 65535
+        if (preg_match('/\A(\[[a-f0-9:.]+\]|[0-9.]+):([0-9]+)\z/i', $address, $match) !== 1
+            || (int) $match[2] < 1 || (int) $match[2] > 65535
+            || !self::localIp(trim($match[1], '[]'))
             || preg_match('/\A[a-f0-9]{64}\z/', $token) !== 1
             || !is_finite($timeout) || $timeout <= 0) {
             throw new \InvalidArgumentException('invalid local SAPI connection or timeout');
         }
+    }
+
+    private static function localIp(string $host): bool
+    {
+        if (filter_var($host, FILTER_VALIDATE_IP) === false) {
+            return false;
+        }
+        if (str_starts_with($host, '127.') || $host === '::1') {
+            return true;
+        }
+        // Connection metadata may only direct the workload credential to this host.
+        foreach (net_get_interfaces() ?: [] as $interface) {
+            if (is_array($interface) && is_array($interface['unicast'] ?? null)
+                && in_array($host, array_column($interface['unicast'], 'address'), true)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** @param (\Closure(): int) $signal */

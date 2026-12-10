@@ -28,6 +28,7 @@ final class Server
     private int $failure = 0;
     private int $stopped = 0;
     private string $address = '';
+    public private(set) string $listenAddress = '';
     private string $token;
     /** @var array<int, ProcessState> */
     private array $states = [];
@@ -180,8 +181,13 @@ final class Server
      * @param list<string> $prefix
      * @param (\Closure(string, string): bool)|null $heartbeat Keep serving while this returns true.
      */
-    public function run(array $paths, array $phpArgs = [], array $prefix = [], ?\Closure $heartbeat = null): int
-    {
+    public function run(
+        array $paths,
+        array $phpArgs = [],
+        array $prefix = [],
+        ?\Closure $heartbeat = null,
+        string $host = '127.0.0.1',
+    ): int {
         self::assertSupported();
         $router = "<?php\n";
         if ($heartbeat !== null) {
@@ -222,16 +228,28 @@ PHP;
                 . 'if (!in_array($_SERVER["REQUEST_URI"], $paths, true)) { http_response_code(404); return; }' . "\n"
                 . 'require __DIR__ . $_SERVER["REQUEST_URI"];' . "\n";
         self::write($this->directory . '/router.php', $router);
-        $socket = @stream_socket_server('tcp://127.0.0.1:0', $errno, $error);
+        if (filter_var($host, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) !== false) {
+            $host = "[{$host}]";
+        } elseif (filter_var($host, FILTER_VALIDATE_DOMAIN, FILTER_FLAG_HOSTNAME) === false || $host === '') {
+            throw new \InvalidArgumentException('--host requires a local IP address or hostname');
+        }
+        $socket = @stream_socket_server("tcp://{$host}:0", $errno, $error);
         if ($socket === false) {
-            throw new \RuntimeException("cannot allocate HTTP port: {$error}");
+            throw new \RuntimeException("cannot allocate HTTP port on {$host}: {$error}");
         }
         $address = stream_socket_get_name($socket, false);
         fclose($socket);
         if ($address === false) {
             throw new \RuntimeException('cannot read allocated HTTP port');
         }
-        $this->address = $address;
+        $this->listenAddress = $address;
+        // A wildcard is a bind address. Use loopback for local probes and workloads.
+        $port = parse_url('http://' . $address, PHP_URL_PORT);
+        $this->address = match (parse_url('http://' . $address, PHP_URL_HOST)) {
+            '0.0.0.0' => "127.0.0.1:{$port}",
+            '[::]' => "[::1]:{$port}",
+            default => $address,
+        };
         $argv = ['/usr/bin/setsid', ...$prefix, $this->php, ...$phpArgs,
             '-S', $address, '-t', $this->directory, $this->directory . '/router.php'];
         $env = getenv();

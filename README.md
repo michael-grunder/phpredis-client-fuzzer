@@ -1147,7 +1147,22 @@ any partial output in the report without discarding the core. Existing reports
 are never overwritten. Gdb startup scripts, auto-loading and debuginfod downloads
 are disabled so report generation does not wait for prompts or network downloads.
 
-The server chooses a loopback port. Its TUI identifies the server with a compact
+The server defaults to `127.0.0.1` and chooses a free port. To reach it from
+another machine on a trusted LAN, set `serve.host` to the IP of the server’s
+LAN interface, or pass `bin/sapi serve --host=192.168.1.10`. For example:
+
+```yaml
+serve:
+  host: 192.168.1.10
+```
+
+The field accepts a local IPv4 or IPv6 address or a hostname that resolves to
+one. A wildcard (`0.0.0.0` or `::`) binds all interfaces for that address
+family. With a wildcard, `bin/sapi info --cache` uses the machine hostname in
+the browser link. Workload clients still run on the server machine. The server
+uses plain HTTP, so keep the listener on a trusted network.
+
+The TUI identifies the server with a compact
 12-character tag such as `a1b2c3d4e5f6`. The full ID
 `rct-sapi-1000-a1b2c3d4e5f6` remains accepted; plain/daemon output also prints the
 directory, supervisor PID and client command.
@@ -1238,8 +1253,8 @@ in a separate request header. Keep the link private.
 
 The inspector runs in the serving PHP pool. Opening it counts as a PHP
 request in Relay usage stats. Key snapshots use an existing workload client.
-On a remote host, forward the server's loopback port over SSH and open the
-private link through that tunnel.
+With the default loopback binding, forward the port over SSH for remote access.
+With `serve.host` set to the LAN address, open the link directly.
 
 On a terminal the server uses the same php-tui grid, bordered panels and table
 widgets as the harness. The compact header shows the server tag and aligns uptime, request totals,

@@ -652,6 +652,26 @@ final class SapiSoakTest extends TestCase
         self::assertStringContainsString('No running SAPI servers', (string) file_get_contents($this->directory . '/list-stale.out'));
     }
 
+    public function testWorkloadRequestRejectsForeignAddressFromMetadata(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        new Request('192.0.2.7:8080', str_repeat('a', 64), 1);
+    }
+
+    public function testServeHostFromYamlReachesWorkloadsAndInspector(): void
+    {
+        $config = $this->directory . '/serve.yaml';
+        file_put_contents($config, "serve:\n  host: 127.0.0.2\n");
+        $connection = $this->startServer(extra: ['--config=' . $config]);
+        self::assertStringStartsWith('127.0.0.2:', $connection['address']);
+        self::assertSame(0, proc_close($this->client('bound', extra: ['--requests=1'])));
+        $info = $this->launch('bound-info', [dirname(__DIR__, 2) . '/bin/sapi', 'info', '--cache']);
+        self::assertSame(0, proc_close($info));
+        self::assertStringStartsWith('http://' . $connection['address'] . '/relay-cache/#',
+            (string) file_get_contents($this->directory . '/bound-info.out'));
+        $this->stopServer();
+    }
+
     public function testCacheLinkOnlyAuthorizesInspectorData(): void
     {
         $connection = $this->startServer();

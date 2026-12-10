@@ -23,7 +23,7 @@ use Random\Randomizer;
 /** Independent long-lived server and continuous, locally generated HTTP workloads. */
 final class SapiSoakApplication
 {
-    private const SERVER_VALUES = ['workers', 'threads', 'php', 'directory',
+    private const SERVER_VALUES = ['host', 'workers', 'threads', 'php', 'directory',
         'php-arg', 'php-ini', 'server-prefix', 'request-timeout', 'history',
         'seed', 'rr-env'];
     private const SERVER_FLAGS = ['help', 'daemon', 'no-tui', 'json',
@@ -162,7 +162,8 @@ final class SapiSoakApplication
                     function (string $address, string $token) use ($directory, $workers, $threads, $php, $phpArgs, $seed, $monitor, $connection, $discovery, $tag, $tui, $json, $server, $trace, $keepWork, $heal, &$published): bool {
                         if (!$published) {
                             $metadata = json_encode([
-                                'address' => $address, 'token' => $token, 'pid' => getmypid(), 'workers' => $workers,
+                                'address' => $address, 'listen_address' => $server->listenAddress,
+                                'token' => $token, 'pid' => getmypid(), 'workers' => $workers,
                                 'threads' => $threads, 'php' => $php, 'php_args' => $phpArgs, 'seed' => $seed, 'started' => date(DATE_ATOM),
                                 'cache_inspector' => true, 'rr_trace' => $trace, 'keep_work' => $keepWork, 'heal' => $heal,
                             ], JSON_PRETTY_PRINT | JSON_THROW_ON_ERROR) . "\n";
@@ -185,6 +186,7 @@ final class SapiSoakApplication
                         $monitor->render($tag, pool: $server->snapshot());
                         return true;
                     },
+                    host: $options->string('host', '127.0.0.1'),
                 );
             } finally {
                 try {
@@ -339,12 +341,18 @@ final class SapiSoakApplication
                 continue;
             }
             $running = $discovery->isRunning($directory, $metadata['pid']);
+            $listenAddress = $metadata['listen_address'] ?? $metadata['address'];
+            $browserAddress = $metadata['address'];
+            if (is_string($listenAddress) && $listenAddress !== $browserAddress
+                && ($hostname = gethostname()) !== false) {
+                $browserAddress = $hostname . ':' . parse_url('http://' . $browserAddress, PHP_URL_PORT);
+            }
             if ($options->has('cache')) {
                 if (!$running || ($metadata['cache_inspector'] ?? false) !== true
                     || !is_string($metadata['token'] ?? null)) {
                     throw new \RuntimeException('start a new sapi serve run to inspect its Relay cache');
                 }
-                echo 'http://' . $metadata['address'] . '/relay-cache/#'
+                echo 'http://' . $browserAddress . '/relay-cache/#'
                     . RelayCacheInspector::credential($metadata['token']) . "\n";
                 return 0;
             }
@@ -354,7 +362,10 @@ final class SapiSoakApplication
             $count++;
             echo 'Server: ' . $discovery->tag($directory) . ' (' . ($running ? 'running' : 'stopped') . ")\n";
             echo 'ID: ' . $discovery->id($directory) . "\nDirectory: {$directory}\n";
-            echo 'Address: http://' . $metadata['address'] . "\nPID: " . $metadata['pid'] . "\n";
+            echo 'Address: http://' . $browserAddress . "\nPID: " . $metadata['pid'] . "\n";
+            if (is_string($listenAddress) && $listenAddress !== $browserAddress) {
+                echo 'Listening on: ' . $listenAddress . "\n";
+            }
             foreach (['started' => 'Started', 'workers' => 'Workers', 'threads' => 'Additional threads per process', 'php' => 'PHP', 'php_args' => 'PHP arguments', 'seed' => 'Startup seed', 'keep_work' => 'Keep successful requests', 'heal' => 'Heal workers'] as $key => $label) {
                 echo $label . ': ' . json_encode($metadata[$key] ?? null, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR) . "\n";
             }
@@ -628,6 +639,7 @@ Usage:
   sapi list
 
 Server options:
+  --host HOST           HTTP bind hostname or local IP (default: 127.0.0.1)
   --workers N           Forked PHP workers, 0 or 2..128 (4; PHP also serves in parent)
   --threads N           PHP_CLI_SERVER_THREADS, 2..128 additional threads per process
                         Requires a patched ZTS server PHP; incompatible with --heal
@@ -699,9 +711,9 @@ errors, incomplete replies and unconfirmed PHP shutdowns always stop the client.
 Restart serve after upgrading so its router confirms failed request completion.
 The server remains available after worker exits while the PHP parent is alive.
 
-Linux /proc, setsid, pcntl and posix are required. HTTP binds only 127.0.0.1
-on an automatic port. Workloads and cache inspection use separate credentials.
-No request parameters change workload configuration. Never expose this server.
+Linux /proc, setsid, pcntl and posix are required. HTTP defaults to 127.0.0.1
+on an automatic port. Use --host or serve.host for access on a trusted LAN.
+Workloads and cache inspection use separate credentials. Keep the listener private.
 Ctrl+C or SIGTERM stops the server and its workers; use the printed PID for a daemon.
 The PHP pool receives SIGINT for normal teardown, then SIGKILL after --request-timeout.
 Stopping a client does not cancel PHP already running on the server.

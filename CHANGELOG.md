@@ -44,6 +44,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Configure the long-lived SAPI HTTP listener with `serve.host` in YAML or
+  `bin/sapi serve --host`. The default remains `127.0.0.1`.
+
 - Add `bin/sapi info --cache` to open the running server's shared Relay cache
   in a browser, including endpoint stats, per-key lease generations, writer
   leases and heap allocations.
