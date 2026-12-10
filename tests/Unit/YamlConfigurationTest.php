@@ -6,6 +6,7 @@ namespace Mgrunder\RedisClientTester\Tests\Unit;
 
 use Mgrunder\RedisClientTester\Cli\Application;
 use Mgrunder\RedisClientTester\Cli\CompatibilityApplication;
+use Mgrunder\RedisClientTester\Cli\ExitCode;
 use Mgrunder\RedisClientTester\Cli\Options;
 use Mgrunder\RedisClientTester\Cli\YamlConfiguration;
 use Mgrunder\RedisClientTester\Compatibility\Process;
@@ -313,6 +314,59 @@ YAML);
         $this->files[] = $log . '.stderr.log';
         self::assertSame(0, $status);
         self::assertSame("{$file}: OK\n", file_get_contents($log . '.stdout.log'));
+    }
+
+    /** @return iterable<string, array{string, list<string>, string}> */
+    public static function invalidRunPresets(): iterable
+    {
+        // Each invocation would hit a separate startup error if lint were skipped.
+        foreach (['tester', 'coercive'] as $runner) {
+            yield $runner => [$runner, ['--hook=/missing/hook.php'],
+                "workload: {commands: 'get,gte'}"];
+        }
+        yield 'compatibility' => ['compatibility', ['--client=invalid'],
+            "workload: {commands: 'get,gte'}"];
+        yield 'diff' => ['diff', ['--port=invalid'], "workload: {commands: '@gte'}"];
+        yield 'sapi client' => ['sapi', ['client', '--jobs=invalid'],
+            "workload: {commands: 'get,gte'}"];
+        yield 'sapi workload file' => ['sapi', ['--workers=invalid', '--'],
+            "workload: {commands: 'get,gte'}"];
+        yield 'harness campaign' => ['harness', ['--php=/missing/php'],
+            "runner: sapi\nworkload: {commands: 'get,gte'}"];
+        yield 'harness child file' => ['harness', ['--php=/missing/php', '--', 'bin/tester'],
+            "workload: {commands: 'get,gte'}"];
+    }
+
+    /** @param list<string> $args */
+    #[DataProvider('invalidRunPresets')]
+    public function testRunReportsFileAndBadSelectorBeforeStartup(
+        string $runner, array $args, string $yaml,
+    ): void {
+        $file = $this->yaml($yaml);
+        $log = $this->yaml('');
+        $status = Process::run([
+            PHP_BINARY, dirname(__DIR__, 2) . '/bin/' . $runner,
+            ...$args, '--config=' . $file,
+        ], $log, 5);
+        $this->files[] = $log . '.stdout.log';
+        $this->files[] = $log . '.stderr.log';
+        self::assertSame($runner === 'harness' ? 1 : ExitCode::STARTUP, $status);
+        self::assertSame('', file_get_contents($log . '.stdout.log'));
+        $error = (string) file_get_contents($log . '.stderr.log');
+        self::assertStringContainsString($file . ':', $error);
+        self::assertStringContainsString('gte', $error);
+    }
+
+    public function testRunChecksEffectiveSelectionAfterNestedConfigAndCliOverrides(): void
+    {
+        $server = $this->yaml("sapi: {}\nworkload: {commands: flushall}");
+        $workload = $this->yaml('workload: {include: flush}');
+        $args = ['--config', $server, '--', '--config', $workload];
+        self::assertSame(['--', '--include=flush', '--commands=flushall'],
+            YamlConfiguration::expand($args, 'sapi'));
+
+        $this->expectExceptionMessage('No commands remain after filtering');
+        YamlConfiguration::expand([...$args, '--commands=-flushall'], 'sapi');
     }
 
     public function testMissingConfigValueRejected(): void

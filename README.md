@@ -728,6 +728,11 @@ individual names, globs, categories, repeated groups, weights and safety gates.
 For example, use `commands: '@cached,@invalidating'`. An unknown category such
 as `@caching` prints the available categories.
 
+Runs using `--config` apply the same lint checks automatically after merging
+CLI overrides and expanding bundled child configurations. A lint error names
+the file and stops startup before hooks load, Redis connections open, or
+workers start.
+
 The linter infers the runner from the sections or the explicit `runner` key.
 A file containing only `workload` defaults to tester semantics. Use
 `bin/lint-config --runner=diff workload.yaml` for the differential operation

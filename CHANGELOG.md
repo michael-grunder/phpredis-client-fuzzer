@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- Runs using `--config` now lint the effective YAML configuration, including
+  bundled child workloads, before starting a campaign.
+
 - `bin/sapi client` records workload HTTP timeouts, retains partial responses,
   and continues by default. Use `--stop-on-timeout` to exit 124 immediately.
 

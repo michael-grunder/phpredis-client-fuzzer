@@ -45,17 +45,30 @@ final class YamlConfiguration
             }
         }
 
-        if ($file !== null) {
-            try {
-                $arguments = self::campaign(self::read($file), $runner, $cli, $child);
-            } catch (\Throwable $error) {
-                throw new \InvalidArgumentException(
-                    "{$file}: {$error->getMessage()}", 0, $error,
-                );
-            }
+        if ($file === null) {
+            return self::expandChildren($arguments, $runner);
         }
 
-        // Resolve child files now: probes, reduction and saved argv need their values.
+        try {
+            $data = self::read($file);
+            $arguments = self::campaign($data, $runner, $cli, $child);
+            $arguments = self::expandChildren($arguments, $runner);
+            self::validate($arguments, $runner, isset($data['runner']));
+            return $arguments;
+        } catch (\Throwable $error) {
+            throw new \InvalidArgumentException(
+                "{$file}: {$error->getMessage()}", 0, $error,
+            );
+        }
+    }
+
+    /**
+     * Resolve child files before validation, probes and reproduction.
+     * @param list<string> $arguments
+     * @return list<string>
+     */
+    private static function expandChildren(array $arguments, string $runner): array
+    {
         [$own, $child] = self::split($arguments);
         if ($child !== null && $runner === 'harness' && $child !== []) {
             $index = preg_match('/^php\d*(?:\.\d+)?$/', basename($child[0])) === 1
@@ -106,18 +119,27 @@ final class YamlConfiguration
             default => 'tester',
         };
         $args = self::campaign($data, $runner, [], null);
+        self::validate($args, $runner, isset($data['runner']));
+    }
+
+    /** @param list<string> $args */
+    private static function validate(array $args, string $runner, bool $configuredRunner): void
+    {
         if ($runner === 'harness') {
             // A harness-only preset receives its child command on the CLI.
-            $options = HarnessOptions::parse(isset($data['runner'])
+            $options = HarnessOptions::parseExpanded(in_array('--', $args, true)
                 ? $args : [...$args, '--help']);
             if ($options->command === []) {
                 return;
             }
             (new CommandTemplate($options->command))->validate();
+            if (!$configuredRunner) {
+                return;
+            }
             $runner = basename($options->command[0]);
             $args = array_slice($options->command, 1);
         }
-        if (!isset($data['workload'])) {
+        if ($runner === 'serve') {
             return;
         }
         if ($runner === 'diff') {

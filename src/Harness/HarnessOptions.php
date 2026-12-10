@@ -137,7 +137,15 @@ final class HarnessOptions
     /** @param list<string> $argv Arguments after the program name. */
     public static function parse(array $argv): self
     {
-        $argv = YamlConfiguration::expand($argv, 'harness');
+        return self::parseExpanded(YamlConfiguration::expand($argv, 'harness'));
+    }
+
+    /**
+     * @internal
+     * @param list<string> $argv
+     */
+    public static function parseExpanded(array $argv): self
+    {
         $separator = array_search('--', $argv, true);
         $harnessArgs = $separator === false ? $argv : array_slice($argv, 0, $separator);
         $command = $separator === false ? [] : array_slice($argv, $separator + 1);
