@@ -65,9 +65,10 @@ final class SapiApplication
                 }
             }
             $workers = $options->integer('workers', 4);
+            Server::validateWorkers($workers);
             $threads = Server::configuredThreads($options->optionalInteger('threads'));
             $php = Server::phpBinary($options->string('php', PHP_BINARY));
-            $concurrency = $options->integer('concurrency', 2);
+            $concurrency = $options->integer('concurrency', min(2, Server::maxConcurrency($workers, $threads)));
             $requests = $options->integer('requests', 20);
             $idle = $options->integer('idle-ms', 100);
             $timeout = $options->number('request-timeout', 30.0);
@@ -79,11 +80,11 @@ final class SapiApplication
             if ($steps < 0 || ($jitter > 0 && $steps === 0)) {
                 throw new \InvalidArgumentException('--steps must be nonnegative, and positive when --step-jitter is enabled');
             }
-            if ($workers < 2 || $workers > 128 || $concurrency < 1
+            if ($concurrency < 1
                 || $concurrency > Server::maxConcurrency($workers, $threads)
                 || $requests < 1 || $requests > 100000 || $idle < 0 || $idle > 60000
                 || !is_finite($timeout) || $timeout <= 0) {
-                throw new \InvalidArgumentException('require workers 2..128, concurrency within the server limit, requests 1..100000, idle-ms 0..60000 and a positive finite request-timeout');
+                throw new \InvalidArgumentException('require concurrency within the server limit, requests 1..100000, idle-ms 0..60000 and a positive finite request-timeout');
             }
             Server::assertSupported();
             $seed = $fuzzer->optionalInteger('seed') ?? random_int(0, mt_getrandmax());
@@ -169,10 +170,10 @@ Usage: sapi [server options] -- [tester options]
        sapi info [ID]       Server details (default: latest)
        sapi list            Running servers
 
-  --workers N            PHP_CLI_SERVER_WORKERS (2..128, default: 4)
+  --workers N            Forked PHP workers (0 or 2..128, default: 4)
   --threads N            Additional threads per process, patched ZTS PHP (2..128)
   --php PATH             Server PHP executable (default: current PHP binary)
-  --concurrency N        Requests per batch (default: 2, up to workers or threaded capacity, max 128)
+  --concurrency N        Requests per batch (default: 2, or 1 for a single handler; max 128)
   --requests N           Total requests per server lifetime (default: 20)
   --idle-ms N            Idle interval between batches and after the last (100)
   --step-jitter N        Seeded step-budget reduction, integer 0..100 percent (0)

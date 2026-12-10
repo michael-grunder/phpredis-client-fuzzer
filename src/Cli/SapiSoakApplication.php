@@ -86,13 +86,14 @@ final class SapiSoakApplication
             }
             Server::assertSupported();
             $workers = $options->integer('workers', 4);
+            Server::validateWorkers($workers, $heal);
             $threads = Server::configuredThreads($options->optionalInteger('threads'), $heal);
             $php = Server::phpBinary($options->string('php', PHP_BINARY));
             $history = $options->integer('history', 10);
             $timeout = $options->number('request-timeout', 30);
-            if ($workers < 2 || $workers > 128 || $history < 1 || $history > 1000
+            if ($history < 1 || $history > 1000
                 || !is_finite($timeout) || $timeout <= 0) {
-                throw new \InvalidArgumentException('require workers 2..128, history 1..1000 and positive finite request-timeout');
+                throw new \InvalidArgumentException('require history 1..1000 and positive finite request-timeout');
             }
             $core = CorePattern::fromSystem();
             if ($core === null || (!$core->isPiped() && !$core->isolatesByPid())) {
@@ -592,7 +593,7 @@ Usage:
   sapi list
 
 Server options:
-  --workers N           PHP_CLI_SERVER_WORKERS, 2..128 (4; PHP also serves in parent)
+  --workers N           Forked PHP workers, 0 or 2..128 (4; PHP also serves in parent)
   --threads N           PHP_CLI_SERVER_THREADS, 2..128 additional threads per process
                         Requires a patched ZTS server PHP; incompatible with --heal
   --php PATH            Server PHP executable (default: current PHP binary)

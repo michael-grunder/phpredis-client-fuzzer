@@ -189,13 +189,15 @@ final class SapiSoakTest extends TestCase
         $this->stopServer();
     }
 
-    public function testThreadedServerRunsRequestsOnDifferentThreadsInOneProcess(): void
+    #[DataProvider('threadedWorkerCounts')]
+    public function testThreadedServerRunsRequestsOnDifferentThreadsInOneProcess(int $workers): void
     {
         $php = getenv('SAPI_TEST_THREADED_PHP');
         if ($php === false) {
             self::markTestSkipped('Set SAPI_TEST_THREADED_PHP to a patched ZTS CLI executable');
         }
-        $this->startServer(extra: ['--php=' . $php, '--threads=4']);
+        $this->environment['PHP_CLI_SERVER_WORKERS'] = '3';
+        $this->startServer(extra: ['--php=' . $php, '--threads=4', '--workers=' . $workers]);
         $client = $this->client('threaded', extra: ['--jobs=8', '--requests=16']);
         self::assertSame(0, proc_close($client));
         $lines = file($this->directory . '/server/requests.jsonl');
@@ -209,7 +211,17 @@ final class SapiSoakTest extends TestCase
             $threads[$event['pid']][$event['tid']] = true;
         }
         self::assertTrue(array_any($threads, static fn (array $tids): bool => count($tids) > 1));
+        if ($workers === 0) {
+            self::assertCount(1, $threads);
+            self::assertCount(1, file($this->directory . '/server/pids.txt') ?: []);
+        }
         $this->stopServer();
+    }
+
+    /** @return list<array{int}> */
+    public static function threadedWorkerCounts(): array
+    {
+        return [[0], [2]];
     }
 
     /** @return iterable<string, array{list<string>, list<string>}> */
@@ -677,8 +689,12 @@ final class SapiSoakTest extends TestCase
     public function testRrTraceIsFinalisedAndReported(bool $daemon, bool $workerDeath): void
     {
         $this->fakeRr();
+        $config = $this->directory . '/record.yaml';
+        file_put_contents($config, "serve:\n  rr: true\n  rr-chaos: true\n"
+            . "  rr-env: ['USE_ZEND_ALLOC=0', 'RR_TEST=a b,c=d']\n");
         $connection = $this->startServer($daemon, [
-            '--rr-chaos', '--rr-env=RR_TEST=a b,c=d', '--json', '--stop-on-worker-exit',
+            '--config=' . $config, '--workers=' . ($workerDeath ? 2 : 0),
+            '--json', '--stop-on-worker-exit',
         ]);
         if ($daemon) {
             $this->daemon = $connection['pid'];
@@ -692,7 +708,7 @@ final class SapiSoakTest extends TestCase
         $arguments = json_decode((string) file_get_contents($trace . '/argv.json'), true, 512, JSON_THROW_ON_ERROR);
         self::assertIsArray($arguments);
         self::assertSame(['record', '--output-trace-dir=' . $trace, '--chaos',
-            '-v', 'RR_TEST=a b,c=d'], array_slice($arguments, 0, 5));
+            '-v', 'USE_ZEND_ALLOC=0', '-v', 'RR_TEST=a b,c=d'], array_slice($arguments, 0, 7));
         $process = $this->launch('rr-info', [dirname(__DIR__, 2) . '/bin/sapi', 'info']);
         self::assertSame(0, proc_close($process));
         self::assertStringContainsString('rr record directory: ' . $trace, (string) file_get_contents($this->directory . '/rr-info.out'));
@@ -709,6 +725,10 @@ final class SapiSoakTest extends TestCase
         self::assertFileDoesNotExist($trace . '/incomplete');
         $report = $this->exitReport();
         self::assertSame($workerDeath ? 137 : 143, $report['exit']);
+        if (!$workerDeath) {
+            self::assertIsArray($report['before_shutdown']);
+            self::assertSame(0, $report['before_shutdown']['workers_alive']);
+        }
         self::assertSame($trace, $report['rr_trace']);
         self::assertNull($report['rr_problem']);
         $diagnostics = (string) file_get_contents($daemon ? $directory . '/supervisor.stderr.log' : $this->directory . '/server.err');

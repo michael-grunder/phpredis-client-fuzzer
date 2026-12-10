@@ -64,7 +64,8 @@ final class Server
         private readonly string $php = PHP_BINARY,
     ) {
         $this->threads = self::configuredThreads($threads, $heal);
-        if ($workers < 2 || $workers > 128 || $concurrency < 1
+        self::validateWorkers($workers, $heal);
+        if ($concurrency < 1
             || $concurrency > self::maxConcurrency($workers, $this->threads)
             || $idleMs < 0 || $idleMs > 60000 || !is_finite($timeout) || $timeout <= 0) {
             throw new \InvalidArgumentException('invalid SAPI server limits');
@@ -94,9 +95,19 @@ final class Server
         return $count;
     }
 
+    public static function validateWorkers(int $workers, bool $heal = false): void
+    {
+        if ($workers < 0 || $workers === 1 || $workers > 128) {
+            throw new \InvalidArgumentException('--workers must be 0 or 2..128');
+        }
+        if ($heal && $workers === 0) {
+            throw new \InvalidArgumentException('--heal requires forked workers');
+        }
+    }
+
     public static function maxConcurrency(int $workers, ?int $threads): int
     {
-        return $threads === null ? $workers : min(128, ($workers + 1) * ($threads + 1));
+        return $threads === null ? max(1, $workers) : min(128, ($workers + 1) * ($threads + 1));
     }
 
     public static function phpBinary(string $path): string
@@ -220,8 +231,13 @@ PHP;
         $argv = ['/usr/bin/setsid', ...$prefix, $this->php, ...$phpArgs,
             '-S', $address, '-t', $this->directory, $this->directory . '/router.php'];
         $env = getenv();
-        $env['PHP_CLI_SERVER_WORKERS'] = (string) $this->workers;
-        $settings = 'PHP_CLI_SERVER_WORKERS=' . $this->workers;
+        if ($this->workers === 0) {
+            unset($env['PHP_CLI_SERVER_WORKERS']);
+            $settings = 'env -u PHP_CLI_SERVER_WORKERS';
+        } else {
+            $env['PHP_CLI_SERVER_WORKERS'] = (string) $this->workers;
+            $settings = 'PHP_CLI_SERVER_WORKERS=' . $this->workers;
+        }
         if ($this->threads !== null) {
             $env['PHP_CLI_SERVER_THREADS'] = (string) $this->threads;
             $settings .= ' PHP_CLI_SERVER_THREADS=' . $this->threads;
@@ -540,7 +556,9 @@ PHP;
 
     private function observe(int $pid, string $state, ?int $exit, ?int $signal, ?int $wait, ?bool $core, string $source): void
     {
-        $record = ['pid' => $pid, 'role' => $pid === $this->pid ? 'parent' : 'worker', 'state' => $state,
+        // With zero forks, descendants such as rr's PHP tracee are not pool workers.
+        $childRole = $this->workers === 0 ? 'child' : 'worker';
+        $record = ['pid' => $pid, 'role' => $pid === $this->pid ? 'parent' : $childRole, 'state' => $state,
             'exit_code' => $exit, 'signal' => $signal, 'wait_status' => $wait, 'core_dumped' => $core,
             'source' => $source, 'phase' => $this->shuttingDown ? 'shutdown' : 'running', 'observed_at' => microtime(true)];
         $this->states[$pid] = $record;
@@ -623,7 +641,7 @@ PHP;
             if ($process['state'] === 'running') {
                 if ($process['role'] === 'parent') {
                     $parent = true;
-                } else {
+                } elseif ($process['role'] === 'worker') {
                     $workers++;
                 }
             }

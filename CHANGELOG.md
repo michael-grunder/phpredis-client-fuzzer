@@ -38,6 +38,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- `bin/sapi serve` and burst runs accept `--workers=0` to run a single
+  PHP process, including with request threads enabled.
+
 - `bin/sapi` and `bin/sapi serve` accept `--php PATH` and `--threads N`
   for instrumented ZTS CLI servers. Soak request journals include the thread
   ID on ZTS builds, and the dashboard tracks overlapping requests per thread.

@@ -183,7 +183,7 @@ final class SoakMonitor
 
         $workers = [];
         foreach ($this->pool['processes'] ?? [] as $process) {
-            if ($process['role'] === 'worker' && $process['state'] !== 'running'
+            if ($process['role'] !== 'parent' && $process['state'] !== 'running'
                 && $now - $process['observed_at'] >= 5) {
                 continue;
             }

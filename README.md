@@ -1063,6 +1063,10 @@ parent and two forked workers can handle 15 requests concurrently. Use client
 `--jobs=8`, for example, to run overlapping requests while some handlers are
 idle. The request journal records Linux thread IDs (`tid`) on ZTS builds.
 
+Use `--workers=0` to run one PHP process. With `--threads=4` it has five
+request handlers, including the main thread. Without additional threads it
+serves one request at a time. Both the soak and burst runners accept zero.
+
 The burst runner accepts the same `--php` and `--threads` options. Its
 threaded batch limit is the serving capacity, capped at 128 requests.
 Both modes use the current PHP executable by default. Thread counts range from
@@ -1083,6 +1087,24 @@ and the ready event include `rr_trace`; `exit.json` and the exit event also
 include `rr_problem`. Shutdown signals the tracees first and gives rr the
 `--request-timeout` grace period to finalise; forced shutdown can leave an
 incomplete recording, which is still retained.
+
+For example, these settings belong in the server YAML. The client can use
+the same configuration it uses for an unrecorded server.
+
+```yaml
+serve:
+  php: /path/to/threaded-zts/sapi/cli/php
+  workers: 0
+  threads: 4
+  rr: true
+  rr-env:
+    - USE_ZEND_ALLOC=0
+    - BAZ=BOP
+  rr-chaos: true
+```
+
+`workers` counts PHP forks. The supervisor also tracks rr and its descendant
+processes, so multiple PIDs can appear in `processes.jsonl` with zero forks.
 
 `serve` requires file-based `core_pattern` values to contain `%p`, such as
 `/tmp/core.%e.%p.%t`. When a tracked process exits, it searches that pattern for
