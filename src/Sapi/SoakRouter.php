@@ -26,6 +26,12 @@ if ($claim === false) {
 fclose($claim);
 $started = microtime(true);
 $event = ['path' => $path, 'pid' => getmypid(), 'started' => $started];
+if (PHP_ZTS) {
+    $thread = readlink('/proc/thread-self');
+    if ($thread !== false) {
+        $event['tid'] = (int) basename($thread);
+    }
+}
 $record = static function (array $row): void {
     $line = json_encode($row, JSON_THROW_ON_ERROR) . "\n";
     if (file_put_contents(__DIR__ . '/requests.jsonl', $line, FILE_APPEND | LOCK_EX) !== strlen($line)) {

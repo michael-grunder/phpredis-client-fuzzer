@@ -201,6 +201,18 @@ YAML);
             ], 'sapi'));
     }
 
+    public function testSoakPresetsKeepServerClientAndWorkloadOptionsSeparate(): void
+    {
+        $server = $this->yaml('serve: {php: /opt/php, threads: 4}');
+        self::assertSame(['serve', '--php=/opt/php', '--threads=4', '--threads=2'],
+            YamlConfiguration::expand(['serve', '--config', $server, '--threads=2'], 'sapi'));
+        $client = $this->yaml("client: {jobs: 8}\nworkload: {client: relay, port: 6390}");
+        self::assertSame(['client', '--jobs=8', '--requests=16', '--',
+            '--client=relay', '--port=6390', '--port=6391'], YamlConfiguration::expand([
+                'client', '--config', $client, '--requests=16', '--', '--port=6391',
+            ], 'sapi'));
+    }
+
     /** @return iterable<string, array{string, string}> */
     public static function invalidConfigurations(): iterable
     {

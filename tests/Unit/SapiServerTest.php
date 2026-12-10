@@ -255,6 +255,33 @@ final class SapiServerTest extends TestCase
         self::assertStringContainsString('--step-jitter', (string) file_get_contents($this->directory . '/invalid.err'));
     }
 
+    public function testInvalidThreadCountIsRejectedBeforeGeneratingScripts(): void
+    {
+        self::assertSame(78, $this->runApplication('threads', ['--threads=1', '--']));
+        self::assertDirectoryDoesNotExist($this->directory . '/threads');
+    }
+
+    public function testThreadedPoolRejectsWorkerHealing(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('--heal cannot fork a threaded PHP server');
+        new Server($this->directory, 2, 1, 0, 1, stopOnWorkerExit: false,
+            heal: true, threads: 2);
+    }
+
+    public function testNtsServerFailsThreadedReadinessBeforeWorkload(): void
+    {
+        if (PHP_ZTS) {
+            self::markTestSkipped('Requires an NTS CLI executable');
+        }
+        self::assertSame(1, $this->runApplication('nts', [
+            '--threads=2', '--requests=1', '--', '--seed=42', '--client=invalid-client',
+        ]));
+        self::assertStringContainsString('--threads requires a ZTS CLI server',
+            (string) file_get_contents($this->directory . '/nts/server.stderr.log'));
+        self::assertSame([], glob($this->directory . '/nts/request-*.http'));
+    }
+
     /** @param list<string> $arguments */
     private function runApplication(string $name, array $arguments): int
     {

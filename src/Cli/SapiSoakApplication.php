@@ -22,6 +22,30 @@ use Random\Randomizer;
 /** Independent long-lived server and continuous, locally generated HTTP workloads. */
 final class SapiSoakApplication
 {
+    private const SERVER_VALUES = ['workers', 'threads', 'php', 'directory',
+        'php-arg', 'php-ini', 'server-prefix', 'request-timeout', 'history',
+        'seed', 'rr-env'];
+    private const SERVER_FLAGS = ['help', 'daemon', 'no-tui', 'json',
+        'stop-on-worker-exit', 'heal', 'rr', 'rr-chaos', 'keep-work'];
+    private const SERVER_REPEATABLE = ['php-arg', 'server-prefix', 'rr-env'];
+    private const CLIENT_VALUES = ['directory', 'server', 'requests', 'jobs',
+        'idle-ms', 'request-timeout'];
+    private const CLIENT_FLAGS = ['help', 'keep-work', 'continue-on-failure',
+        'no-tui'];
+
+    /**
+     * @param array<string, mixed> $values
+     * @return list<string>
+     */
+    public static function configurationArguments(string $mode, array $values): array
+    {
+        return $mode === 'serve'
+            ? YamlConfiguration::options($values, self::SERVER_VALUES,
+                self::SERVER_FLAGS, self::SERVER_REPEATABLE)
+            : YamlConfiguration::options($values, self::CLIENT_VALUES,
+                self::CLIENT_FLAGS, []);
+    }
+
     public function __construct(private readonly string $autoload)
     {
     }
@@ -43,14 +67,14 @@ final class SapiSoakApplication
                 return $this->inspect($mode, $arguments);
             }
             if ($mode === 'client') {
-                return $this->client($arguments);
+                return $this->client(YamlConfiguration::expand($arguments, 'client'));
             }
             if ($mode !== 'serve') {
                 throw new \InvalidArgumentException('expected serve, client, info or list');
             }
-            $options = Options::parse($arguments,
-                ['workers', 'directory', 'php-arg', 'php-ini', 'server-prefix', 'request-timeout', 'history', 'seed', 'rr-env'],
-                ['help', 'daemon', 'no-tui', 'json', 'stop-on-worker-exit', 'heal', 'rr', 'rr-chaos', 'keep-work'], ['php-arg', 'server-prefix', 'rr-env']);
+            $arguments = YamlConfiguration::expand($arguments, 'serve');
+            $options = Options::parse($arguments, self::SERVER_VALUES,
+                self::SERVER_FLAGS, self::SERVER_REPEATABLE);
             if ($options->has('help')) {
                 echo self::HELP;
                 return 0;
@@ -62,6 +86,8 @@ final class SapiSoakApplication
             }
             Server::assertSupported();
             $workers = $options->integer('workers', 4);
+            $threads = Server::configuredThreads($options->optionalInteger('threads'), $heal);
+            $php = Server::phpBinary($options->string('php', PHP_BINARY));
             $history = $options->integer('history', 10);
             $timeout = $options->number('request-timeout', 30);
             if ($workers < 2 || $workers > 128 || $history < 1 || $history > 1000
@@ -126,15 +152,16 @@ final class SapiSoakApplication
             }
             $started = true;
             $server = new Server($directory, $workers, 1, 0, $timeout, !$tui && !$json,
-                stopOnWorkerExit: $options->has('stop-on-worker-exit'), corePattern: $core, rrTrace: $trace, heal: $heal);
+                stopOnWorkerExit: $options->has('stop-on-worker-exit'), corePattern: $core, rrTrace: $trace,
+                heal: $heal, threads: $threads, php: $php);
             try {
                 $code = $server->run(
                     [], $phpArgs, $prefix,
-                    function (string $address, string $token) use ($directory, $workers, $phpArgs, $seed, $monitor, $connection, $discovery, $tag, $tui, $json, $server, $trace, $keepWork, $heal, &$published): bool {
+                    function (string $address, string $token) use ($directory, $workers, $threads, $php, $phpArgs, $seed, $monitor, $connection, $discovery, $tag, $tui, $json, $server, $trace, $keepWork, $heal, &$published): bool {
                         if (!$published) {
                             $metadata = json_encode([
                                 'address' => $address, 'token' => $token, 'pid' => getmypid(), 'workers' => $workers,
-                                'php' => PHP_BINARY, 'php_args' => $phpArgs, 'seed' => $seed, 'started' => date(DATE_ATOM),
+                                'threads' => $threads, 'php' => $php, 'php_args' => $phpArgs, 'seed' => $seed, 'started' => date(DATE_ATOM),
                                 'rr_trace' => $trace, 'keep_work' => $keepWork, 'heal' => $heal,
                             ], JSON_PRETTY_PRINT | JSON_THROW_ON_ERROR) . "\n";
                             Server::write($directory . '/connection.json.tmp', $metadata);
@@ -145,7 +172,8 @@ final class SapiSoakApplication
                             Server::write($directory . '/server.ready', $discovery->id($directory) . "\n");
                             if ($json) {
                                 echo json_encode(['type' => 'ready', 'server' => $tag, 'directory' => $directory,
-                                    'pid' => getmypid(), 'workers' => $workers, 'client' => $connection, 'rr_trace' => $trace], JSON_THROW_ON_ERROR) . "\n";
+                                    'pid' => getmypid(), 'workers' => $workers, 'threads' => $threads,
+                                    'client' => $connection, 'rr_trace' => $trace], JSON_THROW_ON_ERROR) . "\n";
                             } elseif (!$tui) {
                                 echo "SAPI ID: {$tag}\nLatest: " . $discovery->latestPath() . "\n";
                                 echo "SAPI artifacts: {$directory}\nClient: {$connection}\nStop: kill -TERM " . getmypid() . "\n";
@@ -315,7 +343,7 @@ final class SapiSoakApplication
             echo 'Server: ' . $discovery->tag($directory) . ' (' . ($running ? 'running' : 'stopped') . ")\n";
             echo 'ID: ' . $discovery->id($directory) . "\nDirectory: {$directory}\n";
             echo 'Address: http://' . $metadata['address'] . "\nPID: " . $metadata['pid'] . "\n";
-            foreach (['started' => 'Started', 'workers' => 'Workers', 'php' => 'PHP', 'php_args' => 'PHP arguments', 'seed' => 'Startup seed', 'keep_work' => 'Keep successful requests', 'heal' => 'Heal workers'] as $key => $label) {
+            foreach (['started' => 'Started', 'workers' => 'Workers', 'threads' => 'Additional threads per process', 'php' => 'PHP', 'php_args' => 'PHP arguments', 'seed' => 'Startup seed', 'keep_work' => 'Keep successful requests', 'heal' => 'Heal workers'] as $key => $label) {
                 echo $label . ': ' . json_encode($metadata[$key] ?? null, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR) . "\n";
             }
             if (is_string($metadata['rr_trace'] ?? null)) {
@@ -349,7 +377,7 @@ final class SapiSoakApplication
     {
         $separator = array_search('--', $arguments, true);
         $options = Options::parse($separator === false ? $arguments : array_slice($arguments, 0, $separator),
-            ['directory', 'server', 'requests', 'jobs', 'idle-ms', 'request-timeout'], ['help', 'keep-work', 'continue-on-failure', 'no-tui']);
+            self::CLIENT_VALUES, self::CLIENT_FLAGS);
         if ($options->has('help')) {
             echo self::HELP;
             return 0;
@@ -565,6 +593,10 @@ Usage:
 
 Server options:
   --workers N           PHP_CLI_SERVER_WORKERS, 2..128 (4; PHP also serves in parent)
+  --threads N           PHP_CLI_SERVER_THREADS, 2..128 additional threads per process
+                        Requires a patched ZTS server PHP; incompatible with --heal
+  --php PATH            Server PHP executable (default: current PHP binary)
+  --config FILE         YAML file with a serve mapping
   --directory PATH      Fresh private run directory (default: new temp directory)
   --php-arg ARG         Repeatable PHP startup token, e.g. -drelay.maxmemory=128m
   --php-ini FILE        Server PHP ini file
@@ -583,6 +615,7 @@ Server options:
   --keep-work           Retain successful client artifacts and full request journal
 
 Client options (before --):
+  --config FILE         YAML file with client and workload mappings
   --directory PATH      Explicit server directory (mutually exclusive with --server)
   --server ID           Short tag or full server ID; default: latest ready server
   --requests N          Request limit, 0 runs until interrupted (0)

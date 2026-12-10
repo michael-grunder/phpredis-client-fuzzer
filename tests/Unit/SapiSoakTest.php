@@ -189,6 +189,29 @@ final class SapiSoakTest extends TestCase
         $this->stopServer();
     }
 
+    public function testThreadedServerRunsRequestsOnDifferentThreadsInOneProcess(): void
+    {
+        $php = getenv('SAPI_TEST_THREADED_PHP');
+        if ($php === false) {
+            self::markTestSkipped('Set SAPI_TEST_THREADED_PHP to a patched ZTS CLI executable');
+        }
+        $this->startServer(extra: ['--php=' . $php, '--threads=4']);
+        $client = $this->client('threaded', extra: ['--jobs=8', '--requests=16']);
+        self::assertSame(0, proc_close($client));
+        $lines = file($this->directory . '/server/requests.jsonl');
+        self::assertIsArray($lines);
+        $threads = [];
+        foreach ($lines as $line) {
+            $event = json_decode($line, true, flags: JSON_THROW_ON_ERROR);
+            self::assertIsArray($event);
+            self::assertIsInt($event['pid']);
+            self::assertIsInt($event['tid']);
+            $threads[$event['pid']][$event['tid']] = true;
+        }
+        self::assertTrue(array_any($threads, static fn (array $tids): bool => count($tids) > 1));
+        $this->stopServer();
+    }
+
     /** @return iterable<string, array{list<string>, list<string>}> */
     public static function portWorkloads(): iterable
     {

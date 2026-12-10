@@ -715,7 +715,7 @@ vendor/bin/tester \
 
 ### YAML configuration
 
-`bin/harness`, `bin/tester`, `bin/coercive`, `bin/sapi` (campaign mode),
+`bin/harness`, `bin/tester`, `bin/coercive`, `bin/sapi` (campaign, serve and client),
 `bin/compatibility`, and `bin/diff` accept `--config=FILE` or `--config FILE`.
 YAML parsing uses `symfony/yaml`, installed by Composer; no PHP YAML extension
 is required. Existing CLI invocations continue to work.
@@ -783,8 +783,11 @@ bin/harness --config=sapi-campaign.yaml --jobs=2 -- \
 bin/sapi --config=sapi.yaml --workers=8 -- --keys=100
 ```
 
-The long-lived `sapi serve/client/info/list` subcommands and other binaries
-retain their existing CLI interfaces.
+For a long-lived server, `bin/sapi serve --config=server.yaml` reads a `serve`
+mapping. Its `php` setting selects the server executable. In a second terminal,
+`bin/sapi client --config=client.yaml` reads client controls such as `jobs`
+from `client` and tester options such as `port` and `commands` from `workload`.
+CLI overrides keep their usual positions on either side of `--`.
 
 Configuration rules:
 
@@ -1052,6 +1055,21 @@ bin/sapi client --directory=/tmp/relay-soak -- \
     --client=relay --port=6390 --commands=get,set,del --weight=get:3 \
     --steps=100 --keys=20 --seed=42
 ```
+
+With an instrumented Linux ZTS build, add `--php=/path/to/sapi/cli/php`
+and `--threads=4` to the server invocation. This sets `PHP_CLI_SERVER_THREADS`
+to four **additional** serving threads per process. With `--workers=2`, the
+parent and two forked workers can handle 15 requests concurrently. Use client
+`--jobs=8`, for example, to run overlapping requests while some handlers are
+idle. The request journal records Linux thread IDs (`tid`) on ZTS builds.
+
+The burst runner accepts the same `--php` and `--threads` options. Its
+threaded batch limit is the serving capacity, capped at 128 requests.
+Both modes use the current PHP executable by default. Thread counts range from
+2 to 128. With no CLI or YAML value, the server inherits
+`PHP_CLI_SERVER_THREADS` if set and otherwise uses the standard process pool.
+Worker healing requires forking during a request and is disabled for threaded
+servers.
 
 Add `serve --rr` to record the PHP server and its descendants, or `--rr-chaos`
 to also enable rr chaos scheduling. Use repeatable `--rr-env NAME=VALUE` to

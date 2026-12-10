@@ -18,6 +18,10 @@ final class YamlConfiguration
      */
     public static function expand(array $arguments, string $runner): array
     {
+        if ($runner === 'sapi' && in_array($arguments[0] ?? null, ['serve', 'client'], true)) {
+            $mode = array_shift($arguments);
+            return [$mode, ...self::expand($arguments, $mode)];
+        }
         [$own, $child] = self::split($arguments);
         $file = null;
         $cli = [];
@@ -71,7 +75,7 @@ final class YamlConfiguration
                 $child = [...array_slice($child, 0, $index + 1),
                     ...self::expand(array_slice($child, $index + 1), $name)];
             }
-        } elseif ($child !== null && $runner === 'sapi') {
+        } elseif ($child !== null && in_array($runner, ['sapi', 'client'], true)) {
             $child = self::expand($child, 'tester');
         }
 
@@ -91,9 +95,10 @@ final class YamlConfiguration
             throw new \InvalidArgumentException('runner must be a string');
         }
         $selected = $data['runner'] ?? ($runner === 'harness' ? null : $runner);
-        if ($selected !== null && !in_array($selected, self::RUNNERS, true)) {
+        $runners = in_array($runner, ['serve', 'client'], true) ? [$runner] : self::RUNNERS;
+        if ($selected !== null && !in_array($selected, $runners, true)) {
             throw new \InvalidArgumentException('Unknown runner; expected '
-                . implode(', ', self::RUNNERS));
+                . implode(', ', $runners));
         }
         if ($runner !== 'harness' && $selected !== $runner) {
             throw new \InvalidArgumentException("runner must be {$runner} for this binary");
@@ -103,8 +108,10 @@ final class YamlConfiguration
             $allowed[] = 'harness';
         }
         if ($selected !== null) {
-            $allowed[] = 'workload';
-            if (in_array($selected, ['sapi', 'compatibility'], true)) {
+            if ($selected !== 'serve') {
+                $allowed[] = 'workload';
+            }
+            if (in_array($selected, ['sapi', 'compatibility', 'serve', 'client'], true)) {
                 $allowed[] = $selected;
             }
         }
@@ -142,14 +149,21 @@ final class YamlConfiguration
      */
     private static function runnerArguments(array $data, string $runner, array $cli): array
     {
+        if ($runner === 'serve') {
+            return [...SapiSoakApplication::configurationArguments('serve',
+                self::section($data, 'serve')), ...$cli];
+        }
         $workload = self::section($data, 'workload');
         $args = $runner === 'diff'
             ? DiffApplication::configurationArguments($workload)
             : Application::configurationArguments($workload);
-        if ($runner === 'sapi') {
+        if ($runner === 'sapi' || $runner === 'client') {
             [$server, $child] = self::split($cli);
-            return [...SapiApplication::configurationArguments(self::section($data, 'sapi')),
-                ...$server, '--', ...$args, ...($child ?? [])];
+            $values = self::section($data, $runner);
+            $controls = $runner === 'sapi'
+                ? SapiApplication::configurationArguments($values)
+                : SapiSoakApplication::configurationArguments('client', $values);
+            return [...$controls, ...$server, '--', ...$args, ...($child ?? [])];
         }
         if ($runner === 'compatibility') {
             $args = [...CompatibilityApplication::configurationArguments(

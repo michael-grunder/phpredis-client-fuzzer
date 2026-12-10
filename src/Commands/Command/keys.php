@@ -39,7 +39,7 @@ class keys extends Command implements FuzzInterface, FuzzRawInterface {
         }
 
         $base = $digits - $max_digits;
-        $random_prefix = rand(1, pow(10, $base) - 1) * pow(10, $max_digits);
+        $random_prefix = rand(1, (int) (pow(10, $base) - 1)) * pow(10, $max_digits);
 
         return "{$type}:{$random_prefix}*";
     }

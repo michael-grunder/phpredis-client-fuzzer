@@ -14,7 +14,7 @@ use Random\Randomizer;
 /** Runs the existing workload application inside real cli-server requests. */
 final class SapiApplication
 {
-    private const VALUES = ['workers', 'concurrency', 'requests', 'idle-ms',
+    private const VALUES = ['workers', 'threads', 'php', 'concurrency', 'requests', 'idle-ms',
         'step-jitter', 'request-timeout', 'directory', 'php-arg', 'php-ini',
         'server-prefix'];
     private const FLAGS = ['help', 'keep-work'];
@@ -65,6 +65,8 @@ final class SapiApplication
                 }
             }
             $workers = $options->integer('workers', 4);
+            $threads = Server::configuredThreads($options->optionalInteger('threads'));
+            $php = Server::phpBinary($options->string('php', PHP_BINARY));
             $concurrency = $options->integer('concurrency', 2);
             $requests = $options->integer('requests', 20);
             $idle = $options->integer('idle-ms', 100);
@@ -77,10 +79,11 @@ final class SapiApplication
             if ($steps < 0 || ($jitter > 0 && $steps === 0)) {
                 throw new \InvalidArgumentException('--steps must be nonnegative, and positive when --step-jitter is enabled');
             }
-            if ($workers < 2 || $workers > 128 || $concurrency < 1 || $concurrency > $workers
+            if ($workers < 2 || $workers > 128 || $concurrency < 1
+                || $concurrency > Server::maxConcurrency($workers, $threads)
                 || $requests < 1 || $requests > 100000 || $idle < 0 || $idle > 60000
                 || !is_finite($timeout) || $timeout <= 0) {
-                throw new \InvalidArgumentException('require workers 2..128, concurrency 1..workers, requests 1..100000, idle-ms 0..60000 and a positive finite request-timeout');
+                throw new \InvalidArgumentException('require workers 2..128, concurrency within the server limit, requests 1..100000, idle-ms 0..60000 and a positive finite request-timeout');
             }
             Server::assertSupported();
             $seed = $fuzzer->optionalInteger('seed') ?? random_int(0, mt_getrandmax());
@@ -138,12 +141,12 @@ final class SapiApplication
             Server::write($directory . '/workload.json', json_encode([
                 'seed' => $seed, 'request_seeds' => $seeds, 'arguments' => $workload,
                 'step_jitter' => $jitter, 'request_steps' => $requestSteps,
-                'workers' => $workers, 'concurrency' => $concurrency, 'idle_ms' => $idle,
-                'request_timeout' => $timeout, 'php' => PHP_BINARY, 'php_args' => $startup['args'],
+                'workers' => $workers, 'threads' => $threads, 'concurrency' => $concurrency, 'idle_ms' => $idle,
+                'request_timeout' => $timeout, 'php' => $php, 'php_args' => $startup['args'],
             ], JSON_PRETTY_PRINT | JSON_THROW_ON_ERROR) . "\n");
             fwrite(STDERR, "SAPI artifacts: {$directory}\n");
             $started = true;
-            $code = (new Server($directory, $workers, $concurrency, $idle, $timeout))->run(
+            $code = (new Server($directory, $workers, $concurrency, $idle, $timeout, threads: $threads, php: $php))->run(
                 $paths, $startup['args'], $options->repeated('server-prefix', splitCommas: false),
             );
             if ($code === 0 && $root === false && !$options->has('keep-work')) {
@@ -167,7 +170,9 @@ Usage: sapi [server options] -- [tester options]
        sapi list            Running servers
 
   --workers N            PHP_CLI_SERVER_WORKERS (2..128, default: 4)
-  --concurrency N        Requests per batch (1..workers, default: 2)
+  --threads N            Additional threads per process, patched ZTS PHP (2..128)
+  --php PATH             Server PHP executable (default: current PHP binary)
+  --concurrency N        Requests per batch (default: 2, up to workers or threaded capacity, max 128)
   --requests N           Total requests per server lifetime (default: 20)
   --idle-ms N            Idle interval between batches and after the last (100)
   --step-jitter N        Seeded step-budget reduction, integer 0..100 percent (0)

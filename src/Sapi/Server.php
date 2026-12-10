@@ -47,6 +47,7 @@ final class Server
     private int $healAttempt = 0;
     private float $nextHeal = 0;
     private float $nextGroupScan = 0;
+    private readonly ?int $threads;
 
     public function __construct(
         private readonly string $directory,
@@ -59,8 +60,12 @@ final class Server
         private readonly ?CorePattern $corePattern = null,
         private readonly ?string $rrTrace = null,
         private readonly bool $heal = false,
+        ?int $threads = null,
+        private readonly string $php = PHP_BINARY,
     ) {
-        if ($workers < 2 || $workers > 128 || $concurrency < 1 || $concurrency > $workers
+        $this->threads = self::configuredThreads($threads, $heal);
+        if ($workers < 2 || $workers > 128 || $concurrency < 1
+            || $concurrency > self::maxConcurrency($workers, $this->threads)
             || $idleMs < 0 || $idleMs > 60000 || !is_finite($timeout) || $timeout <= 0) {
             throw new \InvalidArgumentException('invalid SAPI server limits');
         }
@@ -71,6 +76,36 @@ final class Server
             throw new \InvalidArgumentException('--heal cannot be combined with --stop-on-worker-exit');
         }
         $this->token = hash('sha256', $directory);
+    }
+
+    public static function configuredThreads(?int $threads, bool $heal = false): ?int
+    {
+        $value = $threads ?? getenv('PHP_CLI_SERVER_THREADS');
+        if ($value === false) {
+            return null;
+        }
+        $count = filter_var($value, FILTER_VALIDATE_INT);
+        if ($count === false || $count < 2 || $count > 128) {
+            throw new \InvalidArgumentException('--threads (PHP_CLI_SERVER_THREADS) must be 2..128');
+        }
+        if ($heal) {
+            throw new \InvalidArgumentException('--heal cannot fork a threaded PHP server');
+        }
+        return $count;
+    }
+
+    public static function maxConcurrency(int $workers, ?int $threads): int
+    {
+        return $threads === null ? $workers : min(128, ($workers + 1) * ($threads + 1));
+    }
+
+    public static function phpBinary(string $path): string
+    {
+        $php = realpath($path);
+        if ($php === false || !is_file($php) || !is_executable($php)) {
+            throw new \InvalidArgumentException("--php requires an executable file: {$path}");
+        }
+        return $php;
     }
 
     public static function assertSupported(): void
@@ -149,6 +184,23 @@ final class Server
             $router .= 'if (!function_exists("pcntl_fork")) { http_response_code(500); '
                 . 'error_log("--heal requires pcntl_fork in the server PHP"); return; }' . "\n";
         }
+        if ($this->threads !== null) {
+            $router .= '$expectedThreads = ' . (1 + $this->threads) . ";\n" . <<<'PHP'
+if ($_SERVER["REQUEST_URI"] === "/ready") {
+    // The first serving thread may accept the probe while PHP starts its peers.
+    $deadline = microtime(true) + 1;
+    while (!PHP_ZTS || count(glob('/proc/self/task/[0-9]*') ?: []) < $expectedThreads) {
+        if (!PHP_ZTS || microtime(true) >= $deadline) {
+            error_log('--threads requires a ZTS CLI server with PHP_CLI_SERVER_THREADS support');
+            http_response_code(500);
+            return;
+        }
+        usleep(10000);
+    }
+}
+
+PHP;
+        }
         $router .= 'if ($_SERVER["REQUEST_URI"] === "/ready") { header("X-Fuzzer-Exit: 0"); echo "ready"; return; }' . "\n";
         $router .= $heartbeat !== null ? SoakRouter::source($this->heal ? $this->workers : 0)
             : '$paths = ' . var_export(array_map(static fn (string $path): string => '/' . $path, $paths), true) . ";\n"
@@ -165,12 +217,17 @@ final class Server
             throw new \RuntimeException('cannot read allocated HTTP port');
         }
         $this->address = $address;
-        $argv = ['/usr/bin/setsid', ...$prefix, PHP_BINARY, ...$phpArgs,
+        $argv = ['/usr/bin/setsid', ...$prefix, $this->php, ...$phpArgs,
             '-S', $address, '-t', $this->directory, $this->directory . '/router.php'];
-        self::write($this->directory . '/server-command.txt', 'PHP_CLI_SERVER_WORKERS=' . $this->workers
-            . ' ' . ReproStore::formatCommand($argv) . "\n");
         $env = getenv();
         $env['PHP_CLI_SERVER_WORKERS'] = (string) $this->workers;
+        $settings = 'PHP_CLI_SERVER_WORKERS=' . $this->workers;
+        if ($this->threads !== null) {
+            $env['PHP_CLI_SERVER_THREADS'] = (string) $this->threads;
+            $settings .= ' PHP_CLI_SERVER_THREADS=' . $this->threads;
+        }
+        self::write($this->directory . '/server-command.txt',
+            $settings . ' ' . ReproStore::formatCommand($argv) . "\n");
         $previousAsync = pcntl_async_signals(true);
         $handlers = [];
         foreach ([SIGINT, SIGTERM] as $signal) {
@@ -535,7 +592,7 @@ final class Server
                     'pid' => $pid, 'source' => $source, 'path' => $path, 'observed_at' => microtime(true)]);
                 if ($copied) {
                     $this->cores[] = $path;
-                    $backtrace = CoreBacktrace::start($path, PHP_BINARY);
+                    $backtrace = CoreBacktrace::start($path, $this->php);
                     if ($backtrace !== null) {
                         $this->backtraces[] = $backtrace;
                     }

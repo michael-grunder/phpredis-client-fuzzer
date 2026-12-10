@@ -33,7 +33,7 @@ final class SoakMonitor
     private $events;
     /** @var list<TableRow> */
     private array $recent = [];
-    /** @var array<int, array{path: string, started: float}> */
+    /** @var array<int, array{pid: int, path: string, started: float}> */
     private array $active = [];
     private int $started = 0;
     private int $completed = 0;
@@ -81,12 +81,13 @@ final class SoakMonitor
                 || !in_array($event['event'] ?? null, ['start', 'finish'], true)) {
                 throw new \RuntimeException('invalid request journal');
             }
+            $tid = is_int($event['tid'] ?? null) ? $event['tid'] : $event['pid'];
             if ($event['event'] === 'start') {
                 $this->started++;
-                $this->active[$event['pid']] = ['path' => $event['path'], 'started' => (float) $event['started']];
+                $this->active[$tid] = ['pid' => $event['pid'], 'path' => $event['path'], 'started' => (float) $event['started']];
             } else {
                 $this->completed++;
-                unset($this->active[$event['pid']]);
+                unset($this->active[$tid]);
             }
             $summary = sprintf('%s pid=%d %s', $event['event'] === 'start' ? 'START' : 'END', $event['pid'], $event['path']);
             if ($event['event'] === 'finish') {
@@ -199,8 +200,8 @@ final class SoakMonitor
         $workerTable->columnSpacing = 2;
 
         $rows = [];
-        foreach ($this->active as $pid => $request) {
-            $rows[] = $this->row($request['path'], $pid, max(0, $now - $request['started']), null, null);
+        foreach ($this->active as $request) {
+            $rows[] = $this->row($request['path'], $request['pid'], max(0, $now - $request['started']), null, null);
         }
         $table = TableWidget::default()
             ->header(TableRow::fromStrings('Status', 'PID', 'Time', 'Exit', 'HTTP', 'Request'))

@@ -662,11 +662,11 @@ abstract class Command implements HasWeight {
         ?array $scriptArgs = null,
         bool $iterable = false,
     ): mixed {
-        $this->clientInvoker ??= new StrictClientInvoker();
+        $invoker = $this->clientInvoker ??= new StrictClientInvoker();
 
         return \Mgrunder\RedisClientTester\Values\CallbackContext::invoke(
             fn (): mixed => InvocationRecorder::invoke(
-                $this->clientInvoker, $client, $method, $args,
+                $invoker, $client, $method, $args,
                 scriptArguments: $scriptArgs, iterable: $iterable,
             ),
             $this->allowDeserializationMutations ? function (string $action) use ($client): void {

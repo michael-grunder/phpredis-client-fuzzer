@@ -13,6 +13,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Resolve PHPStan type errors in the command invocation callback and the
+  `KEYS` random prefix bound.
+
 - `hooks/clamp-read-timeout.php` also caps `OPT_BACKOFF_BASE` and
   `OPT_BACKOFF_CAP` at `FUZZ_MAX_BACKOFF_MS` (default 500 ms). Random values
   near 1e9 ms made the reconnect after another worker's `CLIENT KILL` sleep for
@@ -34,6 +37,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Previously Relay-vs-PhpRedis runs diverged on identical `TypeError`s.
 
 ### Added
+
+- `bin/sapi` and `bin/sapi serve` accept `--php PATH` and `--threads N`
+  for instrumented ZTS CLI servers. Soak request journals include the thread
+  ID on ZTS builds, and the dashboard tracks overlapping requests per thread.
+- `bin/sapi serve` and `bin/sapi client` accept YAML configuration for
+  long-lived servers and their workload clients.
 
 - Add repeatable `--rr-env NAME=VALUE` to `bin/harness` and `bin/sapi serve`,
   with `harness.rr-env` in YAML, to set variables in the recorded process.
