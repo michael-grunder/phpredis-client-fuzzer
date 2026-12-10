@@ -11,6 +11,7 @@ use Mgrunder\RedisClientTester\Harness\PhpStartupTemplate;
 use Mgrunder\RedisClientTester\Harness\ReproStore;
 use Mgrunder\RedisClientTester\Harness\RrTrace;
 use Mgrunder\RedisClientTester\Sapi\ClientMonitor;
+use Mgrunder\RedisClientTester\Sapi\RelayCacheInspector;
 use Mgrunder\RedisClientTester\Sapi\Request;
 use Mgrunder\RedisClientTester\Sapi\RequestScript;
 use Mgrunder\RedisClientTester\Sapi\Server;
@@ -163,7 +164,7 @@ final class SapiSoakApplication
                             $metadata = json_encode([
                                 'address' => $address, 'token' => $token, 'pid' => getmypid(), 'workers' => $workers,
                                 'threads' => $threads, 'php' => $php, 'php_args' => $phpArgs, 'seed' => $seed, 'started' => date(DATE_ATOM),
-                                'rr_trace' => $trace, 'keep_work' => $keepWork, 'heal' => $heal,
+                                'cache_inspector' => true, 'rr_trace' => $trace, 'keep_work' => $keepWork, 'heal' => $heal,
                             ], JSON_PRETTY_PRINT | JSON_THROW_ON_ERROR) . "\n";
                             Server::write($directory . '/connection.json.tmp', $metadata);
                             if (!rename($directory . '/connection.json.tmp', $directory . '/connection.json')) {
@@ -307,7 +308,8 @@ final class SapiSoakApplication
         if ($mode === 'info' && isset($arguments[0]) && !str_starts_with($arguments[0], '--')) {
             $arguments[0] = '--server=' . $arguments[0];
         }
-        $options = Options::parse($arguments, $mode === 'info' ? ['server', 'directory'] : [], ['help']);
+        $options = Options::parse($arguments, $mode === 'info' ? ['server', 'directory'] : [],
+            $mode === 'info' ? ['help', 'cache'] : ['help']);
         if ($options->has('help')) {
             echo self::HELP;
             return 0;
@@ -337,6 +339,15 @@ final class SapiSoakApplication
                 continue;
             }
             $running = $discovery->isRunning($directory, $metadata['pid']);
+            if ($options->has('cache')) {
+                if (!$running || ($metadata['cache_inspector'] ?? false) !== true
+                    || !is_string($metadata['token'] ?? null)) {
+                    throw new \RuntimeException('start a new sapi serve run to inspect its Relay cache');
+                }
+                echo 'http://' . $metadata['address'] . '/relay-cache/#'
+                    . RelayCacheInspector::credential($metadata['token']) . "\n";
+                return 0;
+            }
             if ($mode === 'list' && !$running) {
                 continue;
             }
@@ -363,6 +374,9 @@ final class SapiSoakApplication
             }
             echo 'Client: ' . $this->clientCommand($directory) . "\n";
             if ($running) {
+                if (($metadata['cache_inspector'] ?? false) === true) {
+                    echo 'Relay cache: bin/sapi info ' . $discovery->tag($directory) . " --cache\n";
+                }
                 echo 'Stop: kill -TERM ' . $metadata['pid'] . "\n";
             }
             echo "\n";
@@ -497,6 +511,9 @@ final class SapiSoakApplication
                     if ($ports !== []) {
                         $requestWorkload[] = '--port=' . $ports[$index % count($ports)];
                     }
+                    if (is_file($directory . '/relay-keys.request')) {
+                        $requestWorkload[] = '--hook=' . __DIR__ . '/../Sapi/capture-relay-keys.php';
+                    }
                     $source = RequestScript::source($this->autoload, [...$requestWorkload, '--persistent', '--seed=' . $requestSeed], $name);
                     Server::write($target . '/' . $name . '.tmp', $source);
                     if (!rename($target . '/' . $name . '.tmp', $directory . '/' . $path)) {
@@ -607,7 +624,7 @@ sapi - long-lived PHP server and continuous request clients
 Usage:
   sapi serve [server options]
   sapi client [client options] [-- workload options]
-  sapi info [ID | --server ID | --directory PATH]
+  sapi info [ID | --server ID | --directory PATH] [--cache]
   sapi list
 
 Server options:
@@ -649,7 +666,8 @@ Client options (before --):
 
 The TUI shows a 12-character server tag. info defaults to latest and prints
 full paths, startup settings, logs and a client command; list shows all running
-servers for this user/temp directory. Inspection does not send HTTP workloads.
+servers for this user/temp directory. info --cache prints the private browser
+link for Relay stats, endpoint counters, key leases and heap allocations.
 
 Serve publishes path pointers in the temp directory as rct-sapi-UID-HASH and
 rct-sapi-UID-latest (normally /tmp). Clients without a selector use latest.
@@ -682,7 +700,7 @@ Restart serve after upgrading so its router confirms failed request completion.
 The server remains available after worker exits while the PHP parent is alive.
 
 Linux /proc, setsid, pcntl and posix are required. HTTP binds only 127.0.0.1
-on an automatic port, checks a private token, and accepts generated paths only.
+on an automatic port. Workloads and cache inspection use separate credentials.
 No request parameters change workload configuration. Never expose this server.
 Ctrl+C or SIGTERM stops the server and its workers; use the printed PID for a daemon.
 The PHP pool receives SIGINT for normal teardown, then SIGKILL after --request-timeout.

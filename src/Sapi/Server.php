@@ -183,11 +183,15 @@ final class Server
     public function run(array $paths, array $phpArgs = [], array $prefix = [], ?\Closure $heartbeat = null): int
     {
         self::assertSupported();
+        $router = "<?php\n";
         if ($heartbeat !== null) {
             $this->token = bin2hex(random_bytes(32));
+            $router .= 'if (str_starts_with($_SERVER["REQUEST_URI"], "/relay-cache/")) {' . "\n"
+                . 'require_once ' . var_export(__DIR__ . '/RelayCacheInspector.php', true) . ";\n"
+                . '\\' . RelayCacheInspector::class . '::serve(__DIR__, '
+                . var_export(RelayCacheInspector::credential($this->token), true) . "); return; }\n";
         }
-        $router = "<?php\n"
-            . 'if (($_SERVER["HTTP_X_FUZZER_TOKEN"] ?? "") !== ' . var_export($this->token, true)
+        $router .= 'if (($_SERVER["HTTP_X_FUZZER_TOKEN"] ?? "") !== ' . var_export($this->token, true)
             . ') { http_response_code(403); return; }' . "\n"
             . 'header("X-Fuzzer-Run: ' . $this->token . '");' . "\n"
             . 'header("X-Fuzzer-Pid: " . getmypid());' . "\n";

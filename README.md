@@ -1209,6 +1209,38 @@ request journal in `/proc`, so stale/reused PIDs are excluded and busy workers
 do not make a running server disappear. No HTTP requests or Redis commands are
 sent, and no workload artifacts are created by inspection.
 
+#### Inspect Relay's shared cache in a browser
+
+Run `bin/sapi info --cache` and open the private URL it prints. To select a
+particular server, use `bin/sapi info a1b2c3d4e5f6 --cache` with its TUI tag.
+Start a fresh server after upgrading. The link grants inspection access for
+that run. Its fragment stays in the browser and is sent to the data endpoints
+in a separate request header. Keep the link private.
+
+- **Statistics** shows hits, misses, evictions and memory usage, including the
+  change since the previous sample. **Endpoints** shows each endpoint's cached
+  key counts by database, writers, flushes and tracking stats as reported by
+  the installed Relay build. Both views refresh every five seconds by default.
+- **Key leases** → **Request key snapshot** samples one Relay client at the
+  end of a subsequently scheduled workload request. Standalone samples cover
+  the client's selected database. Cluster samples identify keys by primary.
+  Compare each key's stored generation with its global lease generation to
+  see which entries are stale. The capture time, worker PID, current/stale
+  totals and up to 500 entries are retained in `relay-keys.json` in the run
+  directory. With idle or PhpRedis-only workloads, collection stays pending.
+- **Writer leases** shows active lease owners and generations. **Heap
+  allocations** shows allocated/free bytes and up to 500 physical blocks
+  and freelist entries each. Relay builds with allocation-site metadata also
+  show the largest sites by total bytes in use across the whole heap. Both
+  views require a Relay debug build. Relay materializes the full heap or key
+  dump before the viewer limits the displayed rows. Large dumps can occupy a
+  worker and count against its PHP memory limit.
+
+The inspector runs in the serving PHP pool. Opening it counts as a PHP
+request in Relay usage stats. Key snapshots use an existing workload client.
+On a remote host, forward the server's loopback port over SSH and open the
+private link through that tunnel.
+
 On a terminal the server uses the same php-tui grid, bordered panels and table
 widgets as the harness. The compact header shows the server tag and aligns uptime, request totals,
 completed and in-flight counts, average requests/second, live forked workers
@@ -1318,9 +1350,9 @@ for other failures. Worker exits that do not stop the supervisor remain recorded
 individually in the process history and final report.
 
 The fresh directory is private (0700). `connection.json` stores the local address,
-authentication token and startup settings; do not publish it. HTTP accepts only
-authenticated generated paths, never request-provided workload options, arbitrary
-files, or a second execution of an existing script. Do not expose the server or
+authentication token and startup settings; do not publish it. Workload requests
+authenticate with the run token and can execute each generated script once. The browser inspector serves fixed routes under
+`/relay-cache/` with a separate credential for cache data. Do not expose the server or
 its directory publicly. The same Linux `/proc`, `setsid`, `pcntl` and `posix`
 requirements as the burst runner apply; no new dependency is required.
 

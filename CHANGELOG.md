@@ -44,6 +44,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Add `bin/sapi info --cache` to open the running server's shared Relay cache
+  in a browser, including endpoint stats, per-key lease generations, writer
+  leases and heap allocations.
+
 - Add `bin/lint-config` to check YAML presets and runner-specific command
   selections offline, individually or in batches.
 

@@ -1,0 +1,214 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Relay shared cache · SAPI</title>
+<style>
+:root { color-scheme: light dark; font: 16px/1.45 Inter, system-ui, sans-serif;
+    --bg: #f4f6f5; --panel: #fff; --ink: #182c25; --muted: #476054;
+    --line: #c7d5ce; --accent: #17674a; }
+@media (prefers-color-scheme: dark) {
+    :root { --bg: #141b18; --panel: #202a25; --ink: #e7f1eb;
+        --muted: #b1c3b7; --line: #425249; --accent: #9de0b9; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); }
+main { max-width: 88rem; margin: auto; padding: clamp(1rem, 3vw, 3rem); }
+h1 { margin: 0 0 1rem; font-size: clamp(2rem, 4vw, 3rem); letter-spacing: -.04em; }
+h2 { margin: 0; font-size: 1.15rem; overflow-wrap: anywhere; }
+nav, .controls { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; }
+nav { border-bottom: 1px solid var(--line); margin-bottom: 1rem; }
+button { font: inherit; cursor: pointer; background: var(--panel); color: var(--ink);
+    border: 1px solid var(--line); border-radius: .25rem; padding: .4rem .8rem; }
+nav button { border: 0; border-bottom: 3px solid transparent; background: transparent; }
+nav button[aria-current] { border-color: var(--accent); font-weight: 650; }
+button:disabled { opacity: .6; cursor: wait; }
+#status, small { color: var(--muted); }
+#content { display: grid; gap: 1rem; margin-top: 1rem; }
+section, article { padding: 1rem; background: var(--panel); border: 1px solid var(--line); border-radius: .4rem; }
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); gap: .75rem; }
+strong { display: block; font-size: 1.65rem; font-variant-numeric: tabular-nums; }
+.scroll { overflow: auto; max-height: 65vh; margin-top: .5rem; }
+table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: .9rem; }
+th, td { text-align: left; padding: .35rem .65rem; border-bottom: 1px solid var(--line);
+    vertical-align: top; white-space: pre-wrap; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+th { position: sticky; top: 0; background: var(--panel); }
+</style>
+<main>
+<h1>Relay shared cache</h1>
+<nav aria-label="Cache views">
+    <button data-view="stats" aria-current="page">Statistics</button>
+    <button data-view="endpoints">Endpoints</button>
+    <button data-view="keys">Key leases</button>
+    <button data-view="leases">Writer leases</button>
+    <button data-view="heap">Heap allocations</button>
+</nav>
+<div class="controls">
+    <button id="refresh">Refresh</button>
+    <label id="live"><input type="checkbox" checked> Refresh every 5 seconds</label>
+    <span id="status" role="status"></span>
+</div>
+<div id="content"></div>
+</main>
+<script>
+'use strict';
+const credential = location.hash.slice(1);
+const content = document.querySelector('#content');
+const status = document.querySelector('#status');
+const refresh = document.querySelector('#refresh');
+const live = document.querySelector('#live');
+let view = 'stats';
+let version = 0;
+let timer;
+let lastStats;
+
+function element(tag, value) {
+    const node = document.createElement(tag);
+    if (value !== undefined) node.textContent = value;
+    return node;
+}
+
+function valueText(value) {
+    if (typeof value === 'number') return value.toLocaleString();
+    if (value === null || value === undefined) return '—';
+    if (typeof value === 'object') return JSON.stringify(value);
+    return String(value);
+}
+
+function table(title, rows) {
+    const section = element('section');
+    section.append(element('h2', title));
+    if (!rows.length) {
+        section.append(element('p', 'No entries reported.'));
+        return section;
+    }
+    const scroll = element('div');
+    scroll.className = 'scroll';
+    const grid = element('table');
+    const columns = [...new Set(rows.flatMap(Object.keys))];
+    const head = grid.createTHead().insertRow();
+    for (const column of columns) head.append(element('th', column.replaceAll('_', ' ')));
+    const body = grid.createTBody();
+    for (const record of rows) {
+        const row = body.insertRow();
+        for (const column of columns) row.insertCell().textContent = valueText(record[column]);
+    }
+    scroll.append(grid);
+    section.append(scroll);
+    return section;
+}
+
+function metrics(title, data) {
+    const rows = [];
+    function add(fields, prefix) {
+        for (const [name, value] of Object.entries(fields)) {
+            const metric = prefix + name;
+            if (value && typeof value === 'object' && Object.keys(value).length) {
+                add(value, metric + ' / ');
+            } else {
+                rows.push({metric, value});
+            }
+        }
+    }
+    add(data, '');
+    return table(title, rows);
+}
+
+function statistics(data) {
+    const cards = element('div');
+    cards.className = 'cards';
+    for (const [label, key] of [['Cache hits', 'hits'], ['Cache misses', 'misses'],
+        ['Evictions', 'evictions'], ['Memory used (bytes)', 'used']]) {
+        const number = (key === 'used' ? data.memory : data.stats)?.[key];
+        const before = (key === 'used' ? lastStats?.memory : lastStats?.stats)?.[key];
+        const card = element('article');
+        card.append(element('span', label), element('strong', valueText(number)));
+        if (typeof number === 'number' && typeof before === 'number') {
+            const delta = number - before;
+            card.append(element('small', (delta >= 0 ? '+' : '') + valueText(delta) + ' since last sample'));
+        }
+        cards.append(card);
+    }
+    lastStats = data;
+    content.append(cards);
+    for (const [name, fields] of Object.entries(data)) {
+        if (name !== 'endpoints') content.append(metrics(name, fields));
+    }
+}
+
+function render(data) {
+    content.replaceChildren();
+    if (view === 'stats') return statistics(data);
+    if (view === 'endpoints') {
+        const entries = Object.entries(data.endpoints ?? {});
+        if (!entries.length) content.append(element('p', 'Relay has reported no endpoints.'));
+        for (const [endpoint, fields] of entries) content.append(metrics(endpoint, fields));
+    } else if (view === 'heap') {
+        const {heap, freelist, sites, ...summary} = data;
+        content.append(metrics('Allocator totals', summary));
+        if (sites.length) content.append(table('Allocation sites by bytes in use', sites));
+        content.append(
+            table('Heap blocks · ' + heap.length + ' of ' + data.blocks, heap),
+            table('Freelist · ' + freelist.length + ' of ' + data.free_blocks, freelist));
+    } else if (view === 'leases') {
+        content.append(table('Active writer leases', Object.entries(data)
+            .map(([lease, record]) => ({lease, ...record}))));
+    } else if (data.empty) {
+        content.append(element('p', 'Request a snapshot from the next Relay workload to see cached keys.'));
+    } else {
+        const {keys, ...summary} = data;
+        content.append(metrics('Key snapshot', summary),
+            table('Cached keys · ' + keys.length + ' of ' + (data.current + data.stale), keys));
+    }
+}
+
+async function load(capture = false) {
+    clearTimeout(timer);
+    const request = ++version;
+    const path = view === 'endpoints' ? 'stats' : view;
+    let pending = false;
+    status.textContent = 'Reading…';
+    refresh.disabled = true;
+    try {
+        if (!credential) throw new Error('Open the private link from bin/sapi info --cache.');
+        const response = await fetch(path, {headers: {'X-Relay-Inspector': credential},
+            cache: 'no-store', method: capture ? 'POST' : 'GET'});
+        const data = await response.json();
+        if (request !== version) return;
+        if (!response.ok || data.error) throw new Error(data.error || response.statusText);
+        pending = data.pending === true;
+        if (pending) {
+            status.textContent = 'Waiting for the next Relay workload to finish…';
+        } else {
+            render(data);
+            status.textContent = data.captured ? 'Captured ' + new Date(data.captured).toLocaleString()
+                : 'Updated ' + new Date().toLocaleTimeString();
+        }
+    } catch (error) {
+        if (request === version) status.textContent = error.message;
+    } finally {
+        if (request === version) {
+            refresh.disabled = false;
+            if (pending || (!live.hidden && live.firstElementChild.checked)) {
+                timer = setTimeout(() => load(), pending ? 2000 : 5000);
+            }
+        }
+    }
+}
+
+for (const button of document.querySelectorAll('[data-view]')) {
+    button.onclick = () => {
+        document.querySelector('[aria-current]').removeAttribute('aria-current');
+        button.setAttribute('aria-current', 'page');
+        view = button.dataset.view;
+        live.hidden = !['stats', 'endpoints'].includes(view);
+        refresh.textContent = view === 'keys' ? 'Request key snapshot' : 'Refresh';
+        content.replaceChildren();
+        load();
+    };
+}
+refresh.onclick = () => load(view === 'keys');
+live.onchange = () => { if (live.firstElementChild.checked) load(); else clearTimeout(timer); };
+load();
+</script>
+</html>

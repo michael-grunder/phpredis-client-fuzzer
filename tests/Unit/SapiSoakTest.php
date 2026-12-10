@@ -6,6 +6,7 @@ namespace Mgrunder\RedisClientTester\Tests\Unit;
 
 use Mgrunder\RedisClientTester\Cli\ExitCode;
 use Mgrunder\RedisClientTester\Harness\Fs;
+use Mgrunder\RedisClientTester\Sapi\RelayKeySnapshot;
 use Mgrunder\RedisClientTester\Sapi\Request;
 use Mgrunder\RedisClientTester\Sapi\Server;
 use Mgrunder\RedisClientTester\Sapi\ServerDiscovery;
@@ -651,6 +652,72 @@ final class SapiSoakTest extends TestCase
         self::assertStringContainsString('No running SAPI servers', (string) file_get_contents($this->directory . '/list-stale.out'));
     }
 
+    public function testCacheLinkOnlyAuthorizesInspectorData(): void
+    {
+        $connection = $this->startServer();
+        $info = $this->launch('cache-info', [dirname(__DIR__, 2) . '/bin/sapi', 'info', '--cache']);
+        self::assertSame(0, proc_close($info));
+        $url = trim((string) file_get_contents($this->directory . '/cache-info.out'));
+        $prefix = 'http://' . $connection['address'] . '/relay-cache/#';
+        self::assertStringStartsWith($prefix, $url);
+        $key = substr($url, strlen($prefix));
+        self::assertMatchesRegularExpression('/^[a-f0-9]{64}$/D', $key);
+        self::assertNotSame($connection['token'], $key);
+        $page = $this->raw($connection, 'relay-cache/', false);
+        self::assertStringContainsString('Relay shared cache', $page);
+        self::assertStringNotContainsString($key, $page);
+        self::assertStringContainsString('403 Forbidden', $this->raw($connection, 'relay-cache/stats'));
+        self::assertStringContainsString('403 Forbidden', $this->raw(
+            [...$connection, 'token' => $key], 'ready',
+        ));
+        $stats = $this->raw($connection, 'relay-cache/stats', false, $key);
+        self::assertStringNotContainsString($connection['token'], $stats);
+        $cacheEnabled = false;
+        if (class_exists(\Relay\Relay::class)) {
+            $data = json_decode(explode("\r\n\r\n", $stats, 2)[1], true, flags: JSON_THROW_ON_ERROR);
+            self::assertIsArray($data);
+            self::assertIsArray($data['stats']);
+            self::assertIsInt($data['stats']['hits']);
+            self::assertIsArray($data['memory']);
+            self::assertIsInt($data['memory']['total']);
+            $cacheEnabled = $data['memory']['total'] > 0;
+            $heap = $this->raw($connection, 'relay-cache/heap', false, $key);
+            $expected = match (true) {
+                !$cacheEnabled => 'shared cache is disabled',
+                method_exists(\Relay\Relay::class, '_dumpHeap') => '"heap":',
+                default => 'debug Relay build',
+            };
+            self::assertStringContainsString($expected, $heap);
+        } else {
+            self::assertStringContainsString('Relay is not loaded', $stats);
+        }
+        self::assertStringContainsString('404 Not Found', $this->raw(
+            $connection, 'relay-cache/stats?steps=10', false, $key,
+        ));
+        self::assertSame('', file_get_contents($this->directory . '/server/requests.jsonl'));
+        if ($cacheEnabled && class_exists(\Relay\Relay::class)
+            && in_array('_getKeys', get_class_methods(\Relay\Relay::class), true)) {
+            $keys = $this->raw($connection, 'relay-cache/keys', false, $key, 'POST');
+            self::assertStringContainsString('202 Accepted', $keys);
+            self::assertSame(0, proc_close($this->client('capture', extra: ['--requests=1'])));
+            self::assertStringContainsString('capture-relay-keys.php',
+                (string) file_get_contents($this->directory . '/capture.out'));
+            $relay = $this->createStub(\Relay\Relay::class);
+            $relay->method('endpointId')->willReturn('test-endpoint');
+            $relay->method('getDbNum')->willReturn(3);
+            $relay->method('_getKeys')->willReturn(['k' => [
+                'type' => 'string', 'size' => 10,
+                'lease' => ['id' => 1, 'generation' => 2, 'global' => 3],
+            ]]);
+            RelayKeySnapshot::capture($this->directory . '/server', $relay);
+            $snapshot = $this->raw($connection, 'relay-cache/keys', false, $key);
+            self::assertStringContainsString('"status":"Stale"', $snapshot);
+            self::assertStringContainsString('"database":3', $snapshot);
+            self::assertFileDoesNotExist($this->directory . '/server/relay-keys.request');
+        }
+        $this->stopServer();
+    }
+
     public function testRouterRejectsAuthenticationTraversalAndReplay(): void
     {
         $connection = $this->startServer();
@@ -1185,12 +1252,13 @@ SOURCE);
     }
 
     /** @param array{address: string, token: string, pid: int} $connection */
-    private function raw(array $connection, string $path, bool $authenticate = true): string
+    private function raw(array $connection, string $path, bool $authenticate = true,
+        string $inspector = '', string $method = 'GET'): string
     {
         $socket = stream_socket_client('tcp://' . $connection['address']);
         self::assertIsResource($socket);
         stream_set_timeout($socket, 2);
-        fwrite($socket, "GET /{$path} HTTP/1.0\r\nX-Fuzzer-Token: " . ($authenticate ? $connection['token'] : 'bad') . "\r\n\r\n");
+        fwrite($socket, "{$method} /{$path} HTTP/1.0\r\nX-Relay-Inspector: {$inspector}\r\nX-Fuzzer-Token: " . ($authenticate ? $connection['token'] : 'bad') . "\r\n\r\n");
         $reply = stream_get_contents($socket);
         fclose($socket);
         self::assertIsString($reply);
