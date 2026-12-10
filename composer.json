@@ -18,6 +18,7 @@
         "bin/coercive",
         "bin/killer",
         "bin/harness",
+        "bin/lint-config",
         "bin/sapi",
         "bin/asan",
         "bin/repros",

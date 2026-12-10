@@ -134,7 +134,7 @@ final class Application
                     '--saturate-mode=fast requires --saturate-target and --saturate-steps',
                 );
             }
-            $includes = IncludeCategories::parse($options->nullableString('include'));
+            $selection = self::commandSelection($options);
 
             if ($options->has('verbose')) {
                 Log::setLogger(function (string $level, string $message, array $context): void {
@@ -271,8 +271,8 @@ final class Application
             // its own seed and its own reproduction script; everything else is
             // shared, and validation still happens here, before the fork.
             $scriptLog = $options->nullableString('script-log');
-            $commandGroups = $options->csvGroups('commands');
             $configure = fn (int $runSeed, ?string $runScriptLog): RunConfiguration => new RunConfiguration(
+                ...$selection,
                 maxSteps: $options->integer('steps', 100),
                 maxSeconds: $options->number('seconds', 0.0),
                 seed: $runSeed,
@@ -291,17 +291,6 @@ final class Application
                 saturateSteps: $options->optionalInteger('saturate-steps'),
                 saturateTarget: $saturationTarget?->resolve(),
                 saturateMode: $saturationMode,
-                commands: $commandGroups[0] ?? [],
-                commandGroups: array_slice($commandGroups, 1),
-                weights: $this->weights($options->repeated('weight')),
-                raw: $options->has('raw'),
-                includeBlocking: $options->has('include-blocking'),
-                includeLocal: $includes->local,
-                includeConnection: $includes->connection,
-                includeAdmin: $includes->admin,
-                includeFlush: $includes->flush,
-                includeCrashing: $includes->crash,
-                includeStateful: $includes->stateful,
                 scriptLog: $runScriptLog,
                 catchPattern: $options->nullableString('catch'),
                 differential: $options->has('differential'),
@@ -310,7 +299,6 @@ final class Application
                 scenarios: $options->csv('scenarios'),
                 deserializationFailureChance: $options->number('deserialization-failure-chance', 0.0),
                 invocationMode: $invocationMode,
-                rawChaos: $options->has('raw-chaos'),
                 keySkew: $options->number('key-skew', 0.0),
                 keyReadGroups: array_map(KeyReadGroup::parse(...), $options->repeated('key-read-group')),
             );
@@ -504,10 +492,38 @@ final class Application
     }
 
     /**
+     * @internal
+     * @return array{commands: list<string>, commandGroups: list<list<string>>,
+     *     weights: array<string, float>, raw: bool, includeBlocking: bool,
+     *     includeLocal: bool, includeConnection: bool, includeAdmin: bool,
+     *     includeFlush: bool, includeCrashing: bool, includeStateful: bool,
+     *     rawChaos: bool}
+     */
+    public static function commandSelection(Options $options): array
+    {
+        $includes = IncludeCategories::parse($options->nullableString('include'));
+        $commandGroups = $options->csvGroups('commands');
+        return [
+            'commands' => $commandGroups[0] ?? [],
+            'commandGroups' => array_slice($commandGroups, 1),
+            'weights' => self::weights($options->repeated('weight')),
+            'raw' => $options->has('raw'),
+            'includeBlocking' => $options->has('include-blocking'),
+            'includeLocal' => $includes->local,
+            'includeConnection' => $includes->connection,
+            'includeAdmin' => $includes->admin,
+            'includeFlush' => $includes->flush,
+            'includeCrashing' => $includes->crash,
+            'includeStateful' => $includes->stateful,
+            'rawChaos' => $options->has('raw-chaos'),
+        ];
+    }
+
+    /**
      * @param list<string> $values
      * @return array<string, float>
      */
-    private function weights(array $values): array
+    private static function weights(array $values): array
     {
         $weights = [];
         foreach ($values as $value) {

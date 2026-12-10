@@ -386,11 +386,33 @@ final class SapiSoakTest extends TestCase
         $this->stopServer();
     }
 
+    public function testTimedOutRequestKeepsItsEvidenceAndFreesItsJobSlot(): void
+    {
+        $this->environment['SAPI_TEST_OUTCOME'] = 'timeout-first';
+        $this->startServer();
+        self::assertSame(0, proc_close($this->client('timeout', extra: [
+            '--jobs=1-2', '--request-timeout=0.5',
+        ])));
+        $out = (string) file_get_contents($this->directory . '/timeout.out');
+        self::assertStringContainsString('Completed request 1 exit=124', $out);
+        self::assertStringContainsString('Completed request 2 exit=0', $out);
+        self::assertStringContainsString('Completed request 3 exit=0', $out);
+        self::assertStringContainsString('Request 1 timed out', (string)
+            file_get_contents($this->directory . '/timeout.err'));
+        $captures = glob($this->directory . '/server/clients/*/0/*.php.http') ?: [];
+        self::assertCount(1, $captures);
+        self::assertFileExists(substr($captures[0], 0, -5));
+        self::assertStringContainsString('partial reply', (string) file_get_contents($captures[0]));
+        self::assertStringContainsString('"timeouts":1', (string)
+            file_get_contents(dirname($captures[0], 2) . '/exit.json'));
+        $this->stopServer();
+    }
+
     /** @return iterable<string, array{string, int}> */
     public static function fatalClientFailures(): iterable
     {
         yield 'startup error' => ['startup', 78];
-        yield 'timeout' => ['timeout', 124];
+        yield 'timeout with stop-on-timeout' => ['timeout', 124];
         yield 'fatal after success headers' => ['fatal-after-headers', 1];
         yield 'fatal after failure headers' => ['fatal-after-failure', 1];
     }
@@ -401,7 +423,7 @@ final class SapiSoakTest extends TestCase
         $this->environment['SAPI_TEST_OUTCOME'] = $mode;
         $this->startServer();
         self::assertSame($code, proc_close($this->client('stop', extra: [
-            '--continue-on-failure', '--request-timeout=0.3',
+            '--continue-on-failure', '--request-timeout=0.3', '--stop-on-timeout',
         ])));
         self::assertCount(1, glob($this->directory . '/server/clients/*/0/*.php.http') ?: []);
         self::assertStringNotContainsString('Completed request 2', (string) file_get_contents($this->directory . '/stop.out'));
@@ -430,7 +452,8 @@ final class SapiSoakTest extends TestCase
         $this->environment['SAPI_TEST_OUTCOME'] = $mode;
         $this->startServer();
         self::assertSame($code, proc_close($this->client('failed', extra: [
-            '--jobs=3', '--request-timeout=0.3', ...($keep ? ['--keep-work'] : []),
+            '--jobs=3', '--request-timeout=0.3', ...($code === 124 ? ['--stop-on-timeout'] : []),
+            ...($keep ? ['--keep-work'] : []),
         ])));
         $responses = glob($this->directory . '/server/clients/*/0/*.php.http') ?: [];
         self::assertNotEmpty($responses);
@@ -484,7 +507,10 @@ final class SapiSoakTest extends TestCase
     {
         $this->environment['SAPI_TEST_OUTCOME'] = $mode;
         $this->startServer();
-        self::assertSame($code, proc_close($this->client('failed', extra: ['--request-timeout=0.3', ...($keep ? ['--keep-work'] : [])])));
+        self::assertSame($code, proc_close($this->client('failed', extra: [
+            '--request-timeout=0.3', ...($code === 124 ? ['--stop-on-timeout'] : []),
+            ...($keep ? ['--keep-work'] : []),
+        ])));
         self::assertCount(1, glob($this->directory . '/server/clients/*/0/*.calls.php') ?: []);
         $responses = glob($this->directory . '/server/clients/*/0/*.php.http') ?: [];
         self::assertCount(1, $responses);
@@ -1118,7 +1144,8 @@ class Application {
                 trigger_error('fixture fatal after headers', E_USER_ERROR);
             });
         }
-        if (getenv('SAPI_TEST_OUTCOME') === 'timeout') {
+        if (getenv('SAPI_TEST_OUTCOME') === 'timeout'
+            || (getenv('SAPI_TEST_OUTCOME') === 'timeout-first' && $requestSeed === '--seed=42')) {
             while (ob_get_level() > 0) { ob_end_flush(); }
             echo 'partial reply';
             flush();

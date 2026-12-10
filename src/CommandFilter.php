@@ -9,11 +9,16 @@ use Mgrunder\RedisClientTester\Commands\Registry;
 
 final class CommandFilter
 {
-    public function apply(Registry $registry, RunConfiguration $configuration): Registry
-    {
-        $this->applyPatterns($registry, $configuration->commands);
+    public function apply(
+        Registry $registry,
+        RunConfiguration $configuration,
+        bool $lintPatterns = false,
+    ): Registry {
+        // Check spellings against the full catalog, even in later AND groups.
+        $names = $lintPatterns ? $registry->names() : null;
+        $this->applyPatterns($registry, $configuration->commands, $names);
         foreach ($configuration->commandGroups as $group) {
-            $this->applyPatterns($registry, $group);
+            $this->applyPatterns($registry, $group, $names);
         }
 
         $excludedFlags = Command::RAW;
@@ -65,8 +70,11 @@ final class CommandFilter
         return $registry;
     }
 
-    /** @param list<string> $patterns */
-    private function applyPatterns(Registry $registry, array $patterns): void
+    /**
+     * @param list<string> $patterns
+     * @param string[]|null $names
+     */
+    private function applyPatterns(Registry $registry, array $patterns, ?array $names): void
     {
         $includes = [];
         $excludes = [];
@@ -83,8 +91,15 @@ final class CommandFilter
                 throw new \InvalidArgumentException("Invalid empty command pattern: {$input}");
             }
             // Validate even if earlier patterns matched or groups emptied the registry.
-            if (str_starts_with($pattern, '@') && Command::stringToFlag(substr($pattern, 1)) === 0) {
-                throw new \InvalidArgumentException("Unknown command flag: {$pattern}");
+            if (str_starts_with($pattern, '@')) {
+                if (Command::stringToFlag(substr($pattern, 1)) === 0) {
+                    throw new \InvalidArgumentException("Unknown command flag: {$pattern}. "
+                        . 'Available categories: @' . implode(', @', Command::flagNames(-1)));
+                }
+            } elseif ($names !== null && !array_any(
+                $names, static fn (string $name): bool => fnmatch($pattern, $name),
+            )) {
+                throw new \InvalidArgumentException("No catalog command matches {$input}");
             }
 
             if ($exclude) {

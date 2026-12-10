@@ -40,8 +40,13 @@ final class Request
      * @param (\Closure(): int) $signal
      * @return \Generator<int, resource, void, int>
      */
-    public function exchange(string $path, string $capture, \Closure $signal, bool $output = true): \Generator
-    {
+    public function exchange(
+        string $path,
+        string $capture,
+        \Closure $signal,
+        bool $output = true,
+        bool $returnTimeout = false,
+    ): \Generator {
         if (preg_match('~\A[a-zA-Z0-9/_.-]+\z~', $path) !== 1) {
             throw new \InvalidArgumentException('invalid request path');
         }
@@ -54,6 +59,10 @@ final class Request
         try {
             $socket = @stream_socket_client('tcp://' . $this->address, $errno, $error, min(1.0, $this->timeout));
             if ($socket === false) {
+                // The Linux SAPI runner also works without ext-sockets.
+                if ($returnTimeout && $errno === (defined('SOCKET_ETIMEDOUT') ? SOCKET_ETIMEDOUT : 110)) {
+                    return ExitCode::TIMEOUT;
+                }
                 throw new \RuntimeException("HTTP connection failed for {$path}: {$error}");
             }
             stream_set_blocking($socket, false);
@@ -66,6 +75,9 @@ final class Request
                     return 128 + $received;
                 }
                 if (microtime(true) >= $deadline) {
+                    if ($returnTimeout) {
+                        return ExitCode::TIMEOUT;
+                    }
                     throw new \RuntimeException('HTTP request timed out; partial response retained: ' . $capture, ExitCode::TIMEOUT);
                 }
                 yield $socket;

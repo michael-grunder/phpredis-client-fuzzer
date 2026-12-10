@@ -4,7 +4,12 @@ declare(strict_types=1);
 
 namespace Mgrunder\RedisClientTester\Cli;
 
+use Mgrunder\RedisClientTester\CommandFilter;
+use Mgrunder\RedisClientTester\Commands\Registry;
+use Mgrunder\RedisClientTester\Differential\GeneratorOptions;
+use Mgrunder\RedisClientTester\Harness\CommandTemplate;
 use Mgrunder\RedisClientTester\Harness\HarnessOptions;
+use Mgrunder\RedisClientTester\RunConfiguration;
 use Symfony\Component\Yaml\Yaml;
 
 /** Expand explicit CLI configuration before supervision or reproduction. */
@@ -42,15 +47,7 @@ final class YamlConfiguration
 
         if ($file !== null) {
             try {
-                if (!is_file($file) || !is_readable($file)) {
-                    throw new \InvalidArgumentException('Cannot read configuration file');
-                }
-                $data = Yaml::parseFile($file, Yaml::PARSE_OBJECT_FOR_MAP
-                    | Yaml::PARSE_EXCEPTION_ON_INVALID_TYPE | Yaml::PARSE_DATETIME);
-                if (!$data instanceof \stdClass) {
-                    throw new \InvalidArgumentException('Configuration must be a YAML mapping');
-                }
-                $arguments = self::campaign(self::mapping($data), $runner, $cli, $child);
+                $arguments = self::campaign(self::read($file), $runner, $cli, $child);
             } catch (\Throwable $error) {
                 throw new \InvalidArgumentException(
                     "{$file}: {$error->getMessage()}", 0, $error,
@@ -80,6 +77,64 @@ final class YamlConfiguration
         }
 
         return $child === null ? $own : [...$own, '--', ...$child];
+    }
+
+    /** @return array<string, mixed> */
+    private static function read(string $file): array
+    {
+        if (!is_file($file) || !is_readable($file)) {
+            throw new \InvalidArgumentException('Cannot read configuration file');
+        }
+        $data = Yaml::parseFile($file, Yaml::PARSE_OBJECT_FOR_MAP
+            | Yaml::PARSE_EXCEPTION_ON_INVALID_TYPE | Yaml::PARSE_DATETIME);
+        if (!$data instanceof \stdClass) {
+            throw new \InvalidArgumentException('Configuration must be a YAML mapping');
+        }
+        return self::mapping($data);
+    }
+
+    public static function lint(string $file, ?string $runner = null): void
+    {
+        $data = self::read($file);
+        $runner ??= match (true) {
+            array_key_exists('harness', $data) => 'harness',
+            is_string($data['runner'] ?? null) => $data['runner'],
+            array_key_exists('serve', $data) => 'serve',
+            array_key_exists('client', $data) => 'client',
+            array_key_exists('sapi', $data) => 'sapi',
+            array_key_exists('compatibility', $data) => 'compatibility',
+            default => 'tester',
+        };
+        $args = self::campaign($data, $runner, [], null);
+        if ($runner === 'harness') {
+            // A harness-only preset receives its child command on the CLI.
+            $options = HarnessOptions::parse(isset($data['runner'])
+                ? $args : [...$args, '--help']);
+            if ($options->command === []) {
+                return;
+            }
+            (new CommandTemplate($options->command))->validate();
+            $runner = basename($options->command[0]);
+            $args = array_slice($options->command, 1);
+        }
+        if (!isset($data['workload'])) {
+            return;
+        }
+        if ($runner === 'diff') {
+            $options = DiffApplication::parseOptions($args);
+            new GeneratorOptions(commands: DiffApplication::selectedCommands($options));
+            return;
+        }
+        if ($runner === 'compatibility') {
+            [, $args] = CompatibilityApplication::split($args);
+        } elseif ($runner === 'sapi' || $runner === 'client') {
+            [, $workload] = self::split($args);
+            $args = $workload ?? [];
+        }
+        $selection = Application::commandSelection(Application::parseOptions($args));
+        (new CommandFilter())->apply(
+            new Registry(), new RunConfiguration(...$selection), lintPatterns: true,
+        );
     }
 
     /**

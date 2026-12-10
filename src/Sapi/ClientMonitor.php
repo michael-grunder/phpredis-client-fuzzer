@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Mgrunder\RedisClientTester\Sapi;
 
+use Mgrunder\RedisClientTester\Cli\ExitCode;
 use PhpTui\Term\Actions;
 use PhpTui\Term\Terminal;
 use PhpTui\Tui\Bridge\PhpTerm\PhpTermBackend;
@@ -32,6 +33,7 @@ final class ClientMonitor
     private int $started = 0;
     private int $completed = 0;
     private int $failed = 0;
+    private int $timeouts = 0;
     private float $lastRender = 0;
     private readonly float $since;
 
@@ -57,7 +59,11 @@ final class ClientMonitor
         $this->recent = array_slice($this->recent, -10);
         unset($this->active[$number]);
         $this->completed++;
-        $this->failed += (int) ($exit !== 0);
+        if ($exit === ExitCode::TIMEOUT) {
+            $this->timeouts++;
+        } elseif ($exit !== 0) {
+            $this->failed++;
+        }
     }
 
     public function render(int $targetJobs): void
@@ -84,6 +90,7 @@ final class ClientMonitor
                 TableRow::fromStrings('In flight', (string) count($this->active), 'Failed', number_format($this->failed)),
                 TableRow::fromStrings('Requests/s', sprintf('%.1f', $this->completed / max(1, $now - $this->since)),
                     'Jobs', $targetJobs . ' (configured ' . $this->jobs . ')'),
+                TableRow::fromStrings('Timeouts', number_format($this->timeouts)),
             );
         $rows = [];
         foreach ($this->active as $number => $request) {
@@ -97,7 +104,7 @@ final class ClientMonitor
         $table->columnSpacing = 2;
         $this->display->draw(GridWidget::default()
             ->direction(Direction::Vertical)
-            ->constraints(Constraint::length(6), Constraint::min(3))
+            ->constraints(Constraint::length(7), Constraint::min(3))
             ->widgets(
                 BlockWidget::default()->borders(Borders::ALL)
                     ->titles(Title::fromString(' sapi client — ' . $this->server . ' '))->widget($metrics),
@@ -112,6 +119,7 @@ final class ClientMonitor
             null => ['RUN', 'cyan'],
             0 => ['OK', 'green'],
             78 => ['STARTUP', 'yellow'],
+            ExitCode::TIMEOUT => ['TIMEOUT', 'yellow'],
             default => ['FAIL', 'red'],
         };
         return TableRow::fromCells(

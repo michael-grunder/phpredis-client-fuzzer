@@ -720,6 +720,20 @@ vendor/bin/tester \
 YAML parsing uses `symfony/yaml`, installed by Composer; no PHP YAML extension
 is required. Existing CLI invocations continue to work.
 
+Run `bin/lint-config campaign.yaml` to check a file before launching it, or
+`bin/lint-config local-scripts/*.yaml` to check a batch. Each diagnostic names
+the file. The exit status is zero when every file passes. The check reads the
+runner's YAML option catalog and validates command filters offline, including
+individual names, globs, categories, repeated groups, weights and safety gates.
+For example, use `commands: '@cached,@invalidating'`. An unknown category such
+as `@caching` prints the available categories.
+
+The linter infers the runner from the sections or the explicit `runner` key.
+A file containing only `workload` defaults to tester semantics. Use
+`bin/lint-config --runner=diff workload.yaml` for the differential operation
+catalog. Runner startup still checks other option values, installed extensions,
+hook files and target availability.
+
 A campaign file separates harness scheduling from the workload. For example,
 create `campaign.yaml` with the port of your disposable Redis target:
 
@@ -1241,11 +1255,16 @@ The first request uses the workload seed (0..2147483647); subsequent seeds come
 from a private deterministic generator, unchanged by `--jobs`. Omitting it selects and records a seed.
 Every request gets a fresh PHP script with fixed arguments, executed through the
 same application as the burst runner. Clients stop on the
-first failure, incomplete reply, timeout, or interruption by default. Add
+first workload failure, incomplete reply, or interruption by default. When a
+workload HTTP request times out, the client records the timeout, retains the
+script and partial response, and keeps sending requests. A finite run with only
+successes and timeouts exits 0. To exit 124 on the first timeout, pass
+`--stop-on-timeout` before `--` or set `stop-on-timeout: true` under `client`
+in YAML. The initial readiness check still requires a timely response. Add
 `--continue-on-failure` before `--` to keep sending after confirmed workload
 failures (exit 1), including failed scenario assertions. Failed requests retain
 their scripts, call logs and responses; a finite run still exits 1 if any request
-failed. Startup errors, timeouts, incomplete replies and unconfirmed PHP shutdowns
+returned exit 1. Startup errors, incomplete replies and unconfirmed PHP shutdowns
 still stop the client. Restart `sapi serve` after upgrading so its router records
 completion markers for normally finished failures too. Clients can be restarted
 or replaced without recycling the server workers. Workload seeds are reproducible;
@@ -1342,8 +1361,8 @@ the client removes that request's files before refilling its slot.**
 Cleanup also requires the router's completion marker after its PHP shutdown
 callbacks; success headers alone do not authorize deletion. Restart existing
 `serve` processes after updating so their routers supply this marker.
-Empty request buckets are removed, and successful finite clients remove their
-own directory. Failed, timed-out and interrupted requests retain their scripts,
+Clients remove empty request buckets and remove their own directory when every
+request succeeded. Failed, timed-out and interrupted requests retain their scripts,
 call logs, partial responses and client metadata.
 
 Use `sapi client --keep-work` to retain successful requests too, or set

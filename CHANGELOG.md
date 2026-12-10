@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- `bin/sapi client` records workload HTTP timeouts, retains partial responses,
+  and continues by default. Use `--stop-on-timeout` to exit 124 immediately.
+
 - `bin/repros` rescans the reproducer directory every second, keeping the
   selection and any gdb backtraces, so new captures show up without `r`.
 
@@ -37,6 +40,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Previously Relay-vs-PhpRedis runs diverged on identical `TypeError`s.
 
 ### Added
+
+- Add `bin/lint-config` to check YAML presets and runner-specific command
+  selections offline, individually or in batches.
 
 - `bin/sapi serve` and burst runs accept `--workers=0` to run a single
   PHP process, including with request threads enabled.

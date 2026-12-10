@@ -31,7 +31,7 @@ final class SapiSoakApplication
     private const CLIENT_VALUES = ['directory', 'server', 'requests', 'jobs',
         'idle-ms', 'request-timeout'];
     private const CLIENT_FLAGS = ['help', 'keep-work', 'continue-on-failure',
-        'no-tui'];
+        'no-tui', 'stop-on-timeout'];
 
     /**
      * @param array<string, mixed> $values
@@ -433,6 +433,7 @@ final class SapiSoakApplication
             throw new \InvalidArgumentException('missing or invalid server connection.json');
         }
         $keepWork = $options->has('keep-work') || ($connection['keep_work'] ?? false) === true;
+        $stopOnTimeout = $options->has('stop-on-timeout');
         $http = new Request($connection['address'], $connection['token'], $timeout);
         $client = 'client-' . bin2hex(random_bytes(8));
         $clientDirectory = $directory . '/clients/' . $client;
@@ -444,6 +445,7 @@ final class SapiSoakApplication
             'request_timeout' => $timeout, 'started' => date(DATE_ATOM), 'keep_work' => $keepWork,
             'jobs' => $options->has('jobs') ? $jobs : null,
             'continue_on_failure' => $options->has('continue-on-failure'),
+            'stop_on_timeout' => $stopOnTimeout,
         ], JSON_PRETTY_PRINT | JSON_THROW_ON_ERROR) . "\n");
         fwrite(STDERR, "SAPI client artifacts: {$clientDirectory}\nSeed: {$seed}\n");
         $monitor = !$options->has('no-tui') && stream_isatty(STDOUT)
@@ -465,6 +467,7 @@ final class SapiSoakApplication
         };
         $code = 0;
         $failed = false;
+        $timeouts = 0;
         /** @var array<int, array{exchange: \Generator<int, resource, void, int>, path: string}> $active */
         $active = [];
         try {
@@ -503,15 +506,21 @@ final class SapiSoakApplication
                         echo "Request " . ($index + 1) . " seed={$requestSeed} path={$path} jobs={$targetJobs}\n";
                     }
                     $monitor?->started($index + 1, $requestSeed, $path);
-                    $active[++$index] = ['exchange' => $http->exchange($path, $directory . '/' . $path . '.http', $signal, $monitor === null), 'path' => $path];
+                    $active[++$index] = ['exchange' => $http->exchange(
+                        $path, $directory . '/' . $path . '.http', $signal,
+                        $monitor === null, returnTimeout: true,
+                    ), 'path' => $path];
                     $active[$index]['exchange']->current();
                 }
                 if ($signal() !== 0) {
                     return $code = 128 + $signal();
                 }
-                $read = array_map(static fn (array $request) => $request['exchange']->current(), $active);
-                $write = $except = [];
-                @stream_select($read, $write, $except, 0, 20000);
+                // A request that expired during connect is already complete.
+                if (array_all($active, static fn (array $request) => $request['exchange']->valid())) {
+                    $read = array_map(static fn (array $request) => $request['exchange']->current(), $active);
+                    $write = $except = [];
+                    @stream_select($read, $write, $except, 0, 20000);
+                }
                 foreach ($active as $number => $request) {
                     $request['exchange']->next();
                     if ($request['exchange']->valid()) {
@@ -523,14 +532,20 @@ final class SapiSoakApplication
                     if ($monitor === null) {
                         echo "Completed request {$number} exit={$code} path={$path}\n";
                     }
-                    if ($code !== 0 && ($code !== ExitCode::FAILURE || !$options->has('continue-on-failure'))) {
+                    if ($code === ExitCode::TIMEOUT) {
+                        $timeouts++;
+                        if ($monitor === null) {
+                            fwrite(STDERR, "Request {$number} timed out; partial response retained: {$directory}/{$path}.http\n");
+                        }
+                        if ($stopOnTimeout) {
+                            return $code;
+                        }
+                    } elseif ($code !== 0 && ($code !== ExitCode::FAILURE || !$options->has('continue-on-failure'))) {
                         return $code;
-                    }
-                    if (@file_get_contents($directory . '/' . $path . '.executed') !== $code . "\n") {
+                    } elseif (@file_get_contents($directory . '/' . $path . '.executed') !== $code . "\n") {
                         throw new \RuntimeException('request did not confirm clean shutdown; artifacts retained: ' . $path
                             . ($code === ExitCode::FAILURE ? '; restart sapi serve after upgrading to enable confirmed workload failures' : ''));
-                    }
-                    if ($code !== 0) {
+                    } elseif ($code !== 0) {
                         $failed = true;
                         if ($monitor === null) {
                             fwrite(STDERR, "Request {$number} failed; continuing; artifacts retained: {$directory}/{$path}\n");
@@ -571,13 +586,16 @@ final class SapiSoakApplication
                 pcntl_signal($signalNumber, $handler);
             }
             pcntl_async_signals($previousAsync);
-            Server::write($clientDirectory . '/exit.json', json_encode(['exit' => $code, 'stopped' => date(DATE_ATOM)], JSON_THROW_ON_ERROR) . "\n");
-            if ($code === 0 && !$keepWork) {
+            Server::write($clientDirectory . '/exit.json', json_encode([
+                'exit' => $code, 'timeouts' => $timeouts, 'stopped' => date(DATE_ATOM),
+            ], JSON_THROW_ON_ERROR) . "\n");
+            $clean = $code === 0 && !$keepWork && $timeouts === 0;
+            if ($clean) {
                 Fs::removeTree($clientDirectory);
             }
             if ($monitor !== null) {
-                fwrite(STDERR, "SAPI client exit={$code} seed={$seed}\n"
-                    . ($code === 0 && !$keepWork ? 'Successful client artifacts cleaned: ' : 'Client artifacts retained: ')
+                fwrite(STDERR, "SAPI client exit={$code} seed={$seed} timeouts={$timeouts}\n"
+                    . ($clean ? 'Successful client artifacts cleaned: ' : 'Client artifacts retained: ')
                     . $clientDirectory . "\n");
             }
         }
@@ -622,6 +640,7 @@ Client options (before --):
   --requests N          Request limit, 0 runs until interrupted (0)
   --jobs N|MIN-MAX      Continuous in-flight requests, bounds 1..128 (off)
   --continue-on-failure Continue after confirmed workload failures; retain evidence
+  --stop-on-timeout     Exit 124 on the first workload HTTP timeout
   --no-tui              Print full responses and request events instead of the TUI
   --keep-work           Retain successful requests (also inherited from serve)
   --idle-ms N           Delay between requests without --jobs, 0..60000 (100)
@@ -653,9 +672,11 @@ Each client gets an isolated directory. On a terminal, a dashboard shows totals,
 jobs, seeds, running requests and the ten most recent completions. --no-tui or
 redirected stdout prints full responses on completion with request events.
 No HTTP client extension is required.
-By default, clients stop on the first failed or timed-out request.
+Workload HTTP timeouts retain the partial response and free the slot for another
+request. A finite run with only successes and timeouts exits 0. --stop-on-timeout
+exits 124 on the first timeout. A readiness timeout always stops the client.
 --continue-on-failure keeps sending after workload exit 1, retaining failed
-requests. Finite runs still exit 1 if any request failed. Timeouts, startup
+requests. Finite runs still exit 1 if any workload returned 1. Startup
 errors, incomplete replies and unconfirmed PHP shutdowns always stop the client.
 Restart serve after upgrading so its router confirms failed request completion.
 The server remains available after worker exits while the PHP parent is alive.
@@ -690,8 +711,8 @@ waits for pending reports. Missing gdb or failures leave diagnostic reports.
 
 Successful requests discard their scripts, .calls.php logs, .http responses and
 replay markers after HTTP completion. Failed, timed-out and interrupted requests
-remain intact. Successful finite clients remove their own directory. --keep-work
-(on serve or client) retains every request for diagnosing delayed/idle defects.
+remain intact. Clients remove their directory when every request succeeded.
+--keep-work (on serve or client) retains every request for diagnosing delayed/idle defects.
 The default request journal is compacted after consumption at 1 MiB; failed
 completion events are also retained in request-failures.jsonl. --keep-work on
 serve disables compaction. Server logs, daemon/JSON output, rr traces and failure

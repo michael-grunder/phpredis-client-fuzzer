@@ -1,0 +1,41 @@
+#!/usr/bin/env php
+<?php
+
+declare(strict_types=1);
+
+use Mgrunder\RedisClientTester\Cli\YamlConfiguration;
+
+$autoload = dirname(__DIR__) . '/vendor/autoload.php';
+if (!is_file($autoload)) {
+    $autoload = dirname(__DIR__, 3) . '/autoload.php';
+}
+require $autoload;
+
+$usage = "Usage: lint-config [--runner=NAME] FILE [FILE ...]\n"
+    . "Check workflow YAML and command selections without starting a runner.\n";
+$files = array_slice($argv, 1);
+if ($files === ['--help']) {
+    fwrite(STDOUT, $usage);
+    exit(0);
+}
+
+$runner = null;
+if (str_starts_with($files[0] ?? '', '--runner=')) {
+    $runner = substr(array_shift($files), strlen('--runner='));
+}
+if ($files === []) {
+    fwrite(STDERR, $usage);
+    exit(1);
+}
+
+$status = 0;
+foreach ($files as $file) {
+    try {
+        YamlConfiguration::lint($file, $runner);
+        fwrite(STDOUT, "{$file}: OK\n");
+    } catch (Throwable $error) {
+        fwrite(STDERR, "{$file}: {$error->getMessage()}\n");
+        $status = 1;
+    }
+}
+exit($status);

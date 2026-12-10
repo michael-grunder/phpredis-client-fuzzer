@@ -78,11 +78,27 @@ final class DiffApplication
     }
 
     /** @param list<string> $arguments */
+    public static function parseOptions(array $arguments): Options
+    {
+        return Options::parse($arguments, self::VALUE_OPTIONS, self::FLAG_OPTIONS, ['commands']);
+    }
+
+    /** @return list<string>|null */
+    public static function selectedCommands(Options $options): ?array
+    {
+        $commands = $options->has('commands') ? CaseGenerator::resolveFilter($options->repeated('commands')) : null;
+        if ($commands !== null && $options->has('allow-flush')) {
+            $commands = array_values(array_unique([...$commands, 'flushdb', 'flushall']));
+        }
+        return $commands;
+    }
+
+    /** @param list<string> $arguments */
     public function run(array $arguments): int
     {
         try {
             $arguments = YamlConfiguration::expand($arguments, 'diff');
-            $options = Options::parse($arguments, self::VALUE_OPTIONS, self::FLAG_OPTIONS, ['commands']);
+            $options = self::parseOptions($arguments);
             if ($options->has('help')) {
                 fwrite($this->output, self::HELP);
                 return ExitCode::SUCCESS;
@@ -161,11 +177,6 @@ final class DiffApplication
             throw new \RuntimeException('--relay-cache needs Relay::OPT_USE_CACHE, which this Relay lacks');
         }
 
-        $commands = $options->has('commands') ? CaseGenerator::resolveFilter($options->repeated('commands')) : null;
-        if ($commands !== null && $options->has('allow-flush')) {
-            $commands = array_values(array_unique([...$commands, 'flushdb', 'flushall']));
-        }
-
         $generator = new GeneratorOptions(
             steps: $options->integer('steps', 20),
             keys: $options->integer('keys', 6),
@@ -181,7 +192,7 @@ final class DiffApplication
             relayCache: $relayCache,
             order: $options->string('order', 'random'),
             allowFlush: $options->has('allow-flush'),
-            commands: $commands,
+            commands: self::selectedCommands($options),
         );
 
         foreach (['cases', 'seconds', 'self-check-every', 'minimize-seconds'] as $name) {

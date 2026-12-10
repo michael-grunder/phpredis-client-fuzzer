@@ -206,8 +206,8 @@ YAML);
         $server = $this->yaml('serve: {php: /opt/php, threads: 4}');
         self::assertSame(['serve', '--php=/opt/php', '--threads=4', '--threads=2'],
             YamlConfiguration::expand(['serve', '--config', $server, '--threads=2'], 'sapi'));
-        $client = $this->yaml("client: {jobs: 8}\nworkload: {client: relay, port: 6390}");
-        self::assertSame(['client', '--jobs=8', '--requests=16', '--',
+        $client = $this->yaml("client: {jobs: 8, stop-on-timeout: true}\nworkload: {client: relay, port: 6390}");
+        self::assertSame(['client', '--jobs=8', '--stop-on-timeout', '--requests=16', '--',
             '--client=relay', '--port=6390', '--port=6391'], YamlConfiguration::expand([
                 'client', '--config', $client, '--requests=16', '--', '--port=6391',
             ], 'sapi'));
@@ -256,6 +256,63 @@ YAML);
         $this->expectException(\InvalidArgumentException::class);
         $this->expectExceptionMessage('one --config');
         YamlConfiguration::expand(['--config=' . $file, '--config', $file], 'tester');
+    }
+
+    public function testLintReportsBadSelectorsAndContinuesWithOtherFiles(): void
+    {
+        $invalid = $this->yaml("client: {}\nworkload: {commands: '@caching,@invalidating'}");
+        $valid = $this->yaml(<<<'YAML'
+harness: {jobs: 2}
+runner: sapi
+workload:
+  steps: '{steps}'
+  commands: ['+GET*,-getex', '@cached,@invalidating']
+  hook: /unavailable/hook.php
+YAML);
+        $log = $this->yaml('');
+        $status = Process::run([
+            PHP_BINARY, dirname(__DIR__, 2) . '/bin/lint-config', $invalid, $valid,
+        ], $log, 5);
+        $this->files[] = $log . '.stdout.log';
+        $this->files[] = $log . '.stderr.log';
+        self::assertSame(1, $status);
+        self::assertSame("{$valid}: OK\n", file_get_contents($log . '.stdout.log'));
+        $error = (string) file_get_contents($log . '.stderr.log');
+        self::assertStringContainsString("{$invalid}: Unknown command flag: @caching", $error);
+        self::assertStringContainsString('@cached', $error);
+    }
+
+    /** @return iterable<string, array{string, string}> */
+    public static function invalidSelections(): iterable
+    {
+        yield 'masked typo' => ["workload: {commands: 'get,gte'}", 'gte'];
+        yield 'unmatched exclusion' => ["workload: {commands: 'get,-typo*'}", '-typo*'];
+        yield 'empty intersection' => ['workload: {commands: [get, set]}', 'No commands'];
+        yield 'unknown weight' => ["workload: {weight: '@caching:2'}", '@caching'];
+        yield 'safety gate' => ['workload: {commands: flushall}', 'No commands'];
+        yield 'wrong diff group' => ["runner: diff\nworkload: {commands: '@cached'}", '@cached'];
+        yield 'server option typo' => ['serve: {threds: 2}', 'threds'];
+        yield 'harness option value' => ['harness: {jobs: zero}', '--jobs'];
+    }
+
+    #[DataProvider('invalidSelections')]
+    public function testLintRejectsInvalidPresets(string $yaml, string $message): void
+    {
+        $this->expectExceptionMessage($message);
+        YamlConfiguration::lint($this->yaml($yaml));
+    }
+
+    public function testLintUsesTheDifferentialCatalogForAnUntaggedWorkload(): void
+    {
+        $file = $this->yaml("workload: {commands: ['@hash', '!hgetall']}");
+        $log = $this->yaml('');
+        $status = Process::run([
+            PHP_BINARY, dirname(__DIR__, 2) . '/bin/lint-config', '--runner=diff', $file,
+        ], $log, 5);
+        $this->files[] = $log . '.stdout.log';
+        $this->files[] = $log . '.stderr.log';
+        self::assertSame(0, $status);
+        self::assertSame("{$file}: OK\n", file_get_contents($log . '.stdout.log'));
     }
 
     public function testMissingConfigValueRejected(): void
