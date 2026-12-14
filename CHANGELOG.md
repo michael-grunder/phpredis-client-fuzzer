@@ -8,6 +8,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- `bin/sapi client` retains isolated requests that log no workload calls
+  and continues. Three consecutive empty requests on one port stop the
+  client. Empty requests count as failures in finite runs.
+
 - Runs using `--config` now lint the effective YAML configuration, including
   bundled child workloads, before starting a campaign.
 
@@ -43,6 +47,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Previously Relay-vs-PhpRedis runs diverged on identical `TypeError`s.
 
 ### Added
+
+- Support repeatable `--env NAME=VALUE` and YAML `env` lists for
+  `bin/harness` and `bin/sapi serve` child processes with or without rr.
 
 - Configure the long-lived SAPI HTTP listener with `serve.host` in YAML or
   `bin/sapi serve --host`. The default remains `127.0.0.1`.

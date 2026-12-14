@@ -36,7 +36,7 @@ final class HarnessOptions
      *
      * @var list<string>
      */
-    private const APPEND = ['php-args', 'php-args2', 'rr-env'];
+    private const APPEND = ['php-args', 'php-args2', 'env', 'rr-env'];
 
     /** Categories accepted by --capture. */
     public const CAPTURE_KINDS = ['crashes', 'sanitizers', 'leaks', 'memory', 'timeouts', 'failures', 'compatibility'];
@@ -47,6 +47,7 @@ final class HarnessOptions
     /**
      * @param list<string> $phpArgs2
      * @param list<string> $phpArgs
+     * @param list<string> $env
      * @param list<string> $rrEnv
      * @param list<int> $ports
      * @param list<'crashes'|'sanitizers'|'leaks'|'memory'|'timeouts'|'failures'|'compatibility'> $capture
@@ -78,6 +79,7 @@ final class HarnessOptions
         public readonly ?string $asanRuntime,
         public readonly bool $rr,
         public readonly bool $rrChaos,
+        public readonly array $env,
         public readonly array $rrEnv,
         public readonly array $capture,
         public readonly bool $keepWork,
@@ -332,6 +334,7 @@ final class HarnessOptions
             asanRuntime: $values['asan-runtime'] ?? null,
             rr: $rr,
             rrChaos: $rrChaos,
+            env: ProcessEnvironment::assignments($lists['env'] ?? []),
             rrEnv: $rrEnv,
             capture: $capture,
             keepWork: isset($flags['keep-work']),

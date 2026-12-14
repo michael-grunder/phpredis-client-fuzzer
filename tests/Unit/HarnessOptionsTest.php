@@ -45,6 +45,11 @@ final class HarnessOptionsTest extends TestCase
         HarnessOptions::parse(['--asan', '--rr-chaos', '--', 'x']);
     }
 
+    public function testEnvironmentDoesNotEnableRecording(): void
+    {
+        self::assertFalse(HarnessOptions::parse(['--env=X=0', '--', 'x'])->rr);
+    }
+
     public function testRrEnvironmentRequiresANamedAssignment(): void
     {
         $this->expectException(\InvalidArgumentException::class);

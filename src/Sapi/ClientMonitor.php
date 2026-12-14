@@ -52,16 +52,17 @@ final class ClientMonitor
         $this->active[$number] = ['path' => $path, 'seed' => $seed, 'started' => microtime(true)];
     }
 
-    public function completed(int $number, int $exit): void
+    public function completed(int $number, int $exit, bool $empty = false): void
     {
         $request = $this->active[$number];
-        $this->recent[] = $this->row($number, $request['seed'], $request['path'], microtime(true) - $request['started'], $exit);
+        $this->recent[] = $this->row($number, $request['seed'], $request['path'],
+            microtime(true) - $request['started'], $exit, $empty);
         $this->recent = array_slice($this->recent, -10);
         unset($this->active[$number]);
         $this->completed++;
         if ($exit === ExitCode::TIMEOUT) {
             $this->timeouts++;
-        } elseif ($exit !== 0) {
+        } elseif ($exit !== 0 || $empty) {
             $this->failed++;
         }
     }
@@ -113,9 +114,15 @@ final class ClientMonitor
             ));
     }
 
-    private function row(int $number, int $seed, string $path, float $elapsed, ?int $exit): TableRow
-    {
-        [$status, $colour] = match ($exit) {
+    private function row(
+        int $number,
+        int $seed,
+        string $path,
+        float $elapsed,
+        ?int $exit,
+        bool $empty = false,
+    ): TableRow {
+        [$status, $colour] = $empty ? ['EMPTY', 'yellow'] : match ($exit) {
             null => ['RUN', 'cyan'],
             0 => ['OK', 'green'],
             78 => ['STARTUP', 'yellow'],

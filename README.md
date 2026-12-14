@@ -1094,6 +1094,9 @@ Both modes use the current PHP executable by default. Thread counts range from
 Worker healing requires forking during a request and is disabled for threaded
 servers.
 
+Use repeatable `--env NAME=VALUE` or the `serve.env` YAML list to set
+environment variables for the PHP server and its launch wrappers.
+
 Add `serve --rr` to record the PHP server and its descendants, or `--rr-chaos`
 to also enable rr chaos scheduling. Use repeatable `--rr-env NAME=VALUE` to
 enable recording and set variables in the recorded server's environment.
@@ -1118,7 +1121,7 @@ serve:
   rr: true
   rr-env:
     - USE_ZEND_ALLOC=0
-    - BAZ=BOP
+    - GLIBC_TUNABLES=glibc.malloc.tcache_count=0:glibc.malloc.perturb=165
   rr-chaos: true
 ```
 
@@ -1306,21 +1309,34 @@ its request number and path. The jobs setting is recorded in the client's `workl
 The first request uses the workload seed (0..2147483647); subsequent seeds come
 from a private deterministic generator, unchanged by `--jobs`. Omitting it selects and records a seed.
 Every request gets a fresh PHP script with fixed arguments, executed through the
-same application as the burst runner. Clients stop on the
-first workload failure, incomplete reply, or interruption by default. When a
-workload HTTP request times out, the client records the timeout, retains the
+same application as the burst runner.
+
+If a request finishes cleanly with exit 0 or 1 but logs no workload calls,
+the client counts it as a failure, keeps its artifacts and continues. For
+example, the `--pick-client` probe can hit a Redis read timeout before the
+workload starts. Look in `server.stderr.log` for the underlying error.
+The client stops with exit 1 after **three consecutive empty requests on
+the same port**, even with `--continue-on-failure`. A logged invocation
+resets that port's count in completion order. The replay preamble alone
+doesn't count. The dashboard marks these requests `EMPTY` and shows the
+original workload exit code. The client summary and `exit.json` report
+`failures` and the subset `empty_requests`.
+
+Once a workload has logged a call, the first exit 1 stops the client by
+default. Add `--continue-on-failure` before `--` to keep sending after
+confirmed workload failures, including failed scenario assertions. A finite
+run exits 1 if any request failed, including an empty request. Startup errors,
+incomplete replies and unconfirmed PHP shutdowns always stop the client.
+Restart `sapi serve` if its router predates shutdown markers for exit 1.
+
+When a workload HTTP request times out, the client records the timeout, retains the
 script and partial response, and keeps sending requests. A finite run with only
 successes and timeouts exits 0. To exit 124 on the first timeout, pass
 `--stop-on-timeout` before `--` or set `stop-on-timeout: true` under `client`
-in YAML. The initial readiness check still requires a timely response. Add
-`--continue-on-failure` before `--` to keep sending after confirmed workload
-failures (exit 1), including failed scenario assertions. Failed requests retain
-their scripts, call logs and responses; a finite run still exits 1 if any request
-returned exit 1. Startup errors, incomplete replies and unconfirmed PHP shutdowns
-still stop the client. Restart `sapi serve` after upgrading so its router records
-completion markers for normally finished failures too. Clients can be restarted
-or replaced without recycling the server workers. Workload seeds are reproducible;
-worker scheduling, shared Redis state and concurrent interleaving are not.
+in YAML. The initial readiness check still requires a timely response.
+Clients can be restarted or replaced without recycling the server workers.
+Workload seeds are reproducible. Worker scheduling, shared Redis state and
+concurrent interleaving can vary.
 
 The TUI places a worker pane between the summary and requests. It lists each
 worker and the serving parent by PID, with Running, Exited or Missing state,
@@ -1872,20 +1888,22 @@ piped `core_pattern` (systemd-coredump and similar) is allowed but cores are not
 collected automatically. `--rr` requires the `rr` binary on `PATH`;
 `--rr-chaos` implies `--rr` and adds `rr record --chaos`.
 
-Use `--rr-env USE_ZEND_ALLOC=0 --rr-env 'RUN_LABEL=nightly build'` to enable
-recording and pass each assignment to `rr record -v`. In a campaign YAML file,
-put the assignments under `harness.rr-env`.
+Use repeatable `--env NAME=VALUE` or the `harness.env` YAML list to set
+variables for the child command on every run, including runs without rr.
 
 ```yaml
 harness:
-  rr-env:
+  env:
     - USE_ZEND_ALLOC=0
-    - 'RUN_LABEL=nightly build'
+    - GLIBC_TUNABLES=glibc.malloc.tcache_count=0:glibc.malloc.perturb=165
 ```
 
-Values can be empty or contain spaces, commas and equals signs. For a repeated
-name, the last assignment wins, with CLI settings applied after YAML. These
-variables apply only to recorded runs and appear in saved recording commands.
+Use `--rr-env NAME=VALUE` or `harness.rr-env` to enable recording and pass an
+assignment to the recorded process via `rr record -v`. With both options, rr
+inherits `env` and the recorded process gets `rr-env` overrides.
+Both lists accept empty values, spaces, commas and equals signs. Within each
+list the last assignment for a name wins, with CLI entries applied after YAML.
+Saved launch commands include the assignments.
 
 `--asan` (Linux) runs every child through `/usr/bin/env` with `LD_PRELOAD` set to
 GCC's `libasan.so` (or `--asan-runtime FILE`, which implies `--asan`; match the

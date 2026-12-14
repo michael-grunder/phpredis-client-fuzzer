@@ -30,15 +30,7 @@ final class RrTrace
      */
     public static function environment(array $assignments): array
     {
-        $environment = [];
-        foreach ($assignments as $assignment) {
-            $equals = strpos($assignment, '=');
-            if ($equals === false || $equals === 0 || str_contains($assignment, "\0")) {
-                throw new \InvalidArgumentException('--rr-env requires NAME=VALUE with a nonempty name and no NUL bytes');
-            }
-            $environment[substr($assignment, 0, $equals)] = $assignment;
-        }
-        return array_values($environment);
+        return ProcessEnvironment::assignments($assignments, 'rr-env');
     }
 
     /**

@@ -13,6 +13,7 @@ use Mgrunder\RedisClientTester\Harness\JobRunner;
 use Mgrunder\RedisClientTester\Harness\PhpStartupTemplate;
 use Mgrunder\RedisClientTester\Harness\PlainView;
 use Mgrunder\RedisClientTester\Harness\PortPool;
+use Mgrunder\RedisClientTester\Harness\ProcessEnvironment;
 use Mgrunder\RedisClientTester\Harness\Reducer;
 use Mgrunder\RedisClientTester\Harness\ReproStore;
 use Mgrunder\RedisClientTester\Harness\RunLog;
@@ -32,6 +33,9 @@ use Mgrunder\RedisClientTester\Harness\View;
 final class HarnessApplication
 {
     private ?AsanRuntime $asan = null;
+
+    /** @var list<string> */
+    private array $env = [];
 
     /** @var resource */
     private $output;
@@ -69,6 +73,7 @@ final class HarnessApplication
 
     private function execute(HarnessOptions $options): int
     {
+        $this->env = $options->env;
         $this->asan = $options->asan ? AsanRuntime::create($options->asanRuntime) : null;
         $template = new CommandTemplate($options->command);
         $template->validate();
@@ -427,7 +432,10 @@ final class HarnessApplication
     private function shellCommand(string $php, array $phpArgs): string
     {
         $argv = [$php, ...$phpArgs];
-        return implode(' ', array_map(escapeshellarg(...), $this->asan?->command($argv) ?? $argv));
+        $argv = $this->asan?->command($argv) ?? $argv;
+        return implode(' ', array_map(escapeshellarg(...), [
+            ...ProcessEnvironment::prefix($this->env), ...$argv,
+        ]));
     }
 
     private function locate(string $name): ?string
@@ -544,6 +552,7 @@ Harness options:
                         SIGTERM then SIGKILL. Save these with --capture timeouts
   --rr                  Record each run with `rr record`
   --rr-chaos            Imply --rr and pass --chaos to it
+  --env NAME=VALUE      Set a child environment variable (repeatable)
   --rr-env NAME=VALUE   Set a recorded process variable (repeatable, implies --rr)
   --trace-timeout N     Max seconds to wait for an rr trace to finalise (60).
                         A trace that never finalises is not a reproducer: the

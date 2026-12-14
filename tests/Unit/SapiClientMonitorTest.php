@@ -17,7 +17,8 @@ final class SapiClientMonitorTest extends TestCase
         for ($number = 1; $number <= 12; $number++) {
             $monitor->started($number, 100 + $number, 'clients/example/request-' . $number . '.php');
             if ($number < 12) {
-                $monitor->completed($number, match ($number) { 9 => 124, 10 => 1, 11 => 78, default => 0 });
+                $exit = match ($number) { 9 => 124, 10 => 1, 11 => 78, default => 0 };
+                $monitor->completed($number, $exit, empty: $number === 8);
             }
         }
         $backend = new DummyBackend(120, 22);
@@ -30,7 +31,8 @@ final class SapiClientMonitorTest extends TestCase
         self::assertMatchesRegularExpression('/Completed\s+11/', $screen);
         self::assertStringContainsString('TIMEOUT', $screen);
         self::assertMatchesRegularExpression('/Timeouts\s+1/', $screen);
-        self::assertMatchesRegularExpression('/In flight\s+1\s+.*Failed\s+2/', $screen);
+        self::assertMatchesRegularExpression('/In flight\s+1\s+.*Failed\s+3/', $screen);
+        self::assertMatchesRegularExpression('/EMPTY\s+8\s+108\s+\S+\s+0\s+request-8.php/', $screen);
         self::assertMatchesRegularExpression('/request-12\.php.*request-11\.php.*request-10\.php/s', $screen);
         self::assertStringContainsString('request-2.php', $screen);
         self::assertStringNotContainsString('request-1.php', $screen);

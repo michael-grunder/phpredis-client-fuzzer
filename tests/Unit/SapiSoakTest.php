@@ -5,12 +5,16 @@ declare(strict_types=1);
 namespace Mgrunder\RedisClientTester\Tests\Unit;
 
 use Mgrunder\RedisClientTester\Cli\ExitCode;
+use Mgrunder\RedisClientTester\Commands\Command\get;
 use Mgrunder\RedisClientTester\Harness\Fs;
 use Mgrunder\RedisClientTester\Sapi\RelayKeySnapshot;
 use Mgrunder\RedisClientTester\Sapi\Request;
+use Mgrunder\RedisClientTester\Sapi\RequestScript;
 use Mgrunder\RedisClientTester\Sapi\Server;
 use Mgrunder\RedisClientTester\Sapi\ServerDiscovery;
 use Mgrunder\RedisClientTester\Sapi\SoakMonitor;
+use Mgrunder\RedisClientTester\ScriptLogger;
+use Mgrunder\RedisClientTester\Tests\Fixtures\RecordingRedis;
 use PHPUnit\Framework\TestCase;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PhpTui\Tui\Display\Backend\DummyBackend;
@@ -271,12 +275,14 @@ final class SapiSoakTest extends TestCase
 
     public function testSuccessfulRequestsAreCleanedBeforeTheNextRequest(): void
     {
-        $this->environment['SAPI_TEST_OUTCOME'] = 'large';
-        $this->startServer();
+        $config = $this->directory . '/env.yaml';
+        file_put_contents($config, "serve:\n  env: ['SAPI_TEST_OUTCOME=large']\n");
+        $this->startServer(extra: ['--config=' . $config]);
         $client = $this->client('large', extra: ['--requests=12']);
         self::assertSame(0, proc_close($client));
         self::assertSame([], glob($this->directory . '/server/clients/*'));
         $output = (string) file_get_contents($this->directory . '/large.out');
+        self::assertStringContainsString(str_repeat('y', 131072), $output);
         self::assertSame(12, substr_count($output, 'previous-calls=0'));
         self::assertStringNotContainsString('previous-calls=1', $output);
         $this->stopServer();
@@ -361,6 +367,69 @@ final class SapiSoakTest extends TestCase
         self::assertSame(0, proc_close($this->client('limited', extra: ['--jobs=4', '--requests=2'])));
         self::assertCount(4, file($this->directory . '/server/requests.jsonl') ?: []);
         self::assertSame([], glob($this->directory . '/server/clients/*'));
+        $this->stopServer();
+    }
+
+    public function testProgressRequiresAConcreteCallInTheReplayLog(): void
+    {
+        $client = new RecordingRedis();
+        $script = $this->directory . '/request.php';
+        file_put_contents($script . '.executed', "0\n");
+        ScriptLogger::init($this->directory . '/request.calls.php', clients: [$client]);
+        try {
+            self::assertFalse(RequestScript::confirmedWork($script, 0));
+            (new get())->exec($client, 'key');
+            self::assertTrue(RequestScript::confirmedWork($script, 0));
+        } finally {
+            ScriptLogger::finish();
+        }
+    }
+
+    public function testIsolatedSetupFailuresKeepEvidenceAndRecover(): void
+    {
+        $this->environment['SAPI_TEST_OUTCOME'] = 'intermittent';
+        $this->startServer();
+        self::assertSame(1, proc_close($this->client('recover', extra: [
+            '--requests=6',
+        ])));
+        $out = (string) file_get_contents($this->directory . '/recover.out');
+        self::assertStringContainsString('Completed request 6 exit=0', $out);
+        $clients = glob($this->directory . '/server/clients/*') ?: [];
+        self::assertCount(1, $clients);
+        self::assertCount(4, glob($clients[0] . '/0/*.php.http') ?: []);
+        self::assertSame([], glob($clients[0] . '/0/*.calls.php'));
+        $exit = (string) file_get_contents($clients[0] . '/exit.json');
+        self::assertStringContainsString('"empty_requests":4', $exit);
+        self::assertStringContainsString('"failures":4', $exit);
+        $this->stopServer();
+    }
+
+    public function testOtherPortsCannotMaskRepeatedSetupFailures(): void
+    {
+        $this->environment['SAPI_TEST_OUTCOME'] = 'broken-port';
+        $this->startServer();
+        self::assertSame(1, proc_close($this->client('broken', extra: [
+            '--requests=10', '--continue-on-failure',
+        ], workload: ['--port=6379,8000'])));
+        $err = (string) file_get_contents($this->directory . '/broken.err');
+        self::assertStringContainsString(
+            '3 consecutive requests on port 8000 ran no workload commands', $err,
+        );
+        self::assertCount(12, file($this->directory . '/server/requests.jsonl') ?: []);
+        self::assertCount(3, glob($this->directory . '/server/clients/*/0/*.php.http') ?: []);
+        $this->stopServer();
+    }
+
+    public function testReplayPreambleAloneDoesNotCountAsWork(): void
+    {
+        $this->environment['SAPI_TEST_OUTCOME'] = 'empty';
+        $this->startServer();
+        self::assertSame(1, proc_close($this->client('empty', extra: [
+            '--requests=6',
+        ])));
+        self::assertCount(3, glob($this->directory . '/server/clients/*/0/*.calls.php') ?: []);
+        self::assertStringContainsString('3 consecutive requests on port 6379',
+            (string) file_get_contents($this->directory . '/empty.err'));
         $this->stopServer();
     }
 
@@ -1221,9 +1290,18 @@ class Application {
                 $requestSeed = $arg;
             }
             if (str_starts_with($arg, '--script-log=')) {
+                $outcome = getenv('SAPI_TEST_OUTCOME');
+                if (($outcome === 'broken-port' && in_array('--port=8000', $arguments, true))
+                    || ($outcome === 'intermittent' && !preg_match('/request-0000000[36]-/', $arg))) {
+                    return 1;
+                }
                 echo 'previous-calls=' . count(glob(dirname(substr($arg, 13)) . '/*.calls.php')) . "\n";
-                file_put_contents(substr($arg, 13), getenv('SAPI_TEST_OUTCOME') === 'large'
-                    ? str_repeat('x', 2097152) : '<?php // fixture calls');
+                $calls = "<?php // fixture setup\n";
+                if ($outcome !== 'empty') {
+                    $calls .= "// invocation=1 phase=scheduled-call client=fixture\n";
+                }
+                file_put_contents(substr($arg, 13), $calls . ($outcome === 'large'
+                    ? str_repeat('x', 2097152) : ''));
             }
         }
         if (in_array(getenv('SAPI_TEST_OUTCOME'), ['fatal-after-headers', 'fatal-after-failure'], true)) {

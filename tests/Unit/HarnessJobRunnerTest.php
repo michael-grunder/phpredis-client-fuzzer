@@ -376,21 +376,32 @@ PHP);
         self::assertSame('complete', $this->meta($job->reproDir)['rr_trace']);
     }
 
-    public function testRrPassesYamlAndCliEnvironmentToTheRecordedChild(): void
+    /** @return iterable<string, array{bool}> */
+    public static function recordingModes(): iterable
+    {
+        yield 'plain' => [false];
+        yield 'rr' => [true];
+    }
+
+    #[DataProvider('recordingModes')]
+    public function testChildReceivesYamlAndCliEnvironment(bool $record): void
     {
         $root = $this->workspace();
-        $config = $root . '/rr.yaml';
-        file_put_contents($config, "harness:\n  rr-env: ['RR_FIRST=yaml', 'RR_EMPTY=']\n");
+        $config = $root . '/env.yaml';
+        file_put_contents($config, "harness:\n  env: ['FIRST=yaml', 'EMPTY=', 'LABEL=base']\n"
+            . ($record ? "  rr-env: ['LABEL=recorded']\n" : ''));
         $child = $root . '/env.php';
-        file_put_contents($child, '<?php echo json_encode([getenv("RR_FIRST"), getenv("RR_EMPTY")]);');
+        file_put_contents($child, '<?php echo json_encode([getenv("FIRST"), getenv("EMPTY"), getenv("LABEL")]);');
         $runner = $this->runner(
             $root,
-            ['--config', $config, '--rr-env', 'RR_FIRST=a b,c=d', '--keep-work'],
+            ['--config', $config, '--env', 'FIRST=a b,c=d', '--keep-work',
+                ...($record ? ['--rr-env=LABEL=override'] : [])],
             [$child],
-            $this->fakeRr('ok'),
+            $record ? $this->fakeRr('ok') : null,
         );
         $job = $this->await($runner, $runner->spawn(0, null, 42));
-        self::assertSame('["a b,c=d",""]', file_get_contents($job->workDir . '/stdout.log'));
+        self::assertSame($record ? '["a b,c=d","","override"]' : '["a b,c=d","","base"]',
+            file_get_contents($job->workDir . '/stdout.log'));
     }
 
     public function testShutdownStillCapturesARunThatHadAlreadyFailed(): void

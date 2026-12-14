@@ -614,6 +614,8 @@ final class JobRunner
             $child = [...$rr, ...$child];
         }
 
+        $child = [...ProcessEnvironment::prefix($this->options->env), ...$child];
+
         // Children inherit the harness' process group, and therefore every
         // signal the terminal sends to it: SIGINT on Ctrl+C (which would kill
         // the runs the graceful shutdown is trying to let finish) and SIGWINCH

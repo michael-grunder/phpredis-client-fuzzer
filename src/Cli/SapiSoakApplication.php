@@ -8,6 +8,7 @@ use Mgrunder\RedisClientTester\Harness\CoreBacktrace;
 use Mgrunder\RedisClientTester\Harness\CorePattern;
 use Mgrunder\RedisClientTester\Harness\Fs;
 use Mgrunder\RedisClientTester\Harness\PhpStartupTemplate;
+use Mgrunder\RedisClientTester\Harness\ProcessEnvironment;
 use Mgrunder\RedisClientTester\Harness\ReproStore;
 use Mgrunder\RedisClientTester\Harness\RrTrace;
 use Mgrunder\RedisClientTester\Sapi\ClientMonitor;
@@ -23,12 +24,13 @@ use Random\Randomizer;
 /** Independent long-lived server and continuous, locally generated HTTP workloads. */
 final class SapiSoakApplication
 {
+    private const MAX_EMPTY_REQUESTS = 3;
     private const SERVER_VALUES = ['host', 'workers', 'threads', 'php', 'directory',
         'php-arg', 'php-ini', 'server-prefix', 'request-timeout', 'history',
-        'seed', 'rr-env'];
+        'seed', 'env', 'rr-env'];
     private const SERVER_FLAGS = ['help', 'daemon', 'no-tui', 'json',
         'stop-on-worker-exit', 'heal', 'rr', 'rr-chaos', 'keep-work'];
-    private const SERVER_REPEATABLE = ['php-arg', 'server-prefix', 'rr-env'];
+    private const SERVER_REPEATABLE = ['php-arg', 'server-prefix', 'env', 'rr-env'];
     private const CLIENT_VALUES = ['directory', 'server', 'requests', 'jobs',
         'idle-ms', 'request-timeout'];
     private const CLIENT_FLAGS = ['help', 'keep-work', 'continue-on-failure',
@@ -103,6 +105,7 @@ final class SapiSoakApplication
             if ($core->isPiped()) {
                 fwrite(STDERR, "warning: core_pattern pipes to a handler; core files cannot be collected automatically\n");
             }
+            $env = ProcessEnvironment::assignments($options->repeated('env', splitCommas: false));
             $rrEnv = RrTrace::environment($options->repeated('rr-env', splitCommas: false));
             $rr = $options->has('rr') || $options->has('rr-chaos') || $rrEnv !== [];
             $rrBinary = null;
@@ -158,7 +161,7 @@ final class SapiSoakApplication
                 heal: $heal, threads: $threads, php: $php);
             try {
                 $code = $server->run(
-                    [], $phpArgs, $prefix,
+                    [], $phpArgs, [...ProcessEnvironment::prefix($env), ...$prefix],
                     function (string $address, string $token) use ($directory, $workers, $threads, $php, $phpArgs, $seed, $monitor, $connection, $discovery, $tag, $tui, $json, $server, $trace, $keepWork, $heal, &$published): bool {
                         if (!$published) {
                             $metadata = json_encode([
@@ -414,9 +417,10 @@ final class SapiSoakApplication
         Server::assertSupported();
         $workload = $separator === false ? [] : array_slice($arguments, $separator + 1);
         $fuzzer = Application::parseOptions($workload);
+        $configuredPort = $fuzzer->string('port', '6379');
         $ports = [];
-        if (str_contains($fuzzer->string('port', ''), ',')) {
-            foreach (explode(',', $fuzzer->string('port', '')) as $port) {
+        if (str_contains($configuredPort, ',')) {
+            foreach (explode(',', $configuredPort) as $port) {
                 $value = filter_var(trim($port), FILTER_VALIDATE_INT,
                     ['options' => ['min_range' => 1, 'max_range' => 65535]]);
                 if ($value === false) {
@@ -491,9 +495,11 @@ final class SapiSoakApplication
             return $stopped;
         };
         $code = 0;
-        $failed = false;
+        $failures = 0;
+        $emptyRequests = 0;
+        $emptyByPort = [];
         $timeouts = 0;
-        /** @var array<int, array{exchange: \Generator<int, resource, void, int>, path: string}> $active */
+        /** @var array<int, array{exchange: \Generator<int, resource, void, int>, path: string, port: string}> $active */
         $active = [];
         try {
             $code = $http->run('ready', $clientDirectory . '/ready.http', $signal, false);
@@ -519,8 +525,10 @@ final class SapiSoakApplication
                     $name = sprintf('request-%08d-seed-%d', $index + 1, $requestSeed);
                     $path = 'clients/' . $client . '/' . $bucket . '/' . $name . '.php';
                     $requestWorkload = $workload;
+                    $port = $configuredPort;
                     if ($ports !== []) {
-                        $requestWorkload[] = '--port=' . $ports[$index % count($ports)];
+                        $port = (string) $ports[$index % count($ports)];
+                        $requestWorkload[] = '--port=' . $port;
                     }
                     if (is_file($directory . '/relay-keys.request')) {
                         $requestWorkload[] = '--hook=' . __DIR__ . '/../Sapi/capture-relay-keys.php';
@@ -537,7 +545,7 @@ final class SapiSoakApplication
                     $active[++$index] = ['exchange' => $http->exchange(
                         $path, $directory . '/' . $path . '.http', $signal,
                         $monitor === null, returnTimeout: true,
-                    ), 'path' => $path];
+                    ), 'path' => $path, 'port' => $port];
                     $active[$index]['exchange']->current();
                 }
                 if ($signal() !== 0) {
@@ -556,7 +564,20 @@ final class SapiSoakApplication
                     }
                     $code = $request['exchange']->getReturn();
                     $path = $request['path'];
-                    $monitor?->completed($number, $code);
+                    $port = $request['port'];
+                    $script = $directory . '/' . $path;
+                    $empty = false;
+                    if ($code === 0 || $code === ExitCode::FAILURE) {
+                        // A healthy port must not mask a failing cluster probe.
+                        $empty = !RequestScript::confirmedWork($script, $code);
+                        if ($empty) {
+                            $emptyRequests++;
+                            $emptyByPort[$port] = ($emptyByPort[$port] ?? 0) + 1;
+                        } else {
+                            $emptyByPort[$port] = 0;
+                        }
+                    }
+                    $monitor?->completed($number, $code, $empty);
                     if ($monitor === null) {
                         echo "Completed request {$number} exit={$code} path={$path}\n";
                     }
@@ -568,19 +589,26 @@ final class SapiSoakApplication
                         if ($stopOnTimeout) {
                             return $code;
                         }
-                    } elseif ($code !== 0 && ($code !== ExitCode::FAILURE || !$options->has('continue-on-failure'))) {
-                        return $code;
-                    } elseif (@file_get_contents($directory . '/' . $path . '.executed') !== $code . "\n") {
-                        throw new \RuntimeException('request did not confirm clean shutdown; artifacts retained: ' . $path
-                            . ($code === ExitCode::FAILURE ? '; restart sapi serve after upgrading to enable confirmed workload failures' : ''));
-                    } elseif ($code !== 0) {
-                        $failed = true;
-                        if ($monitor === null) {
-                            fwrite(STDERR, "Request {$number} failed; continuing; artifacts retained: {$directory}/{$path}\n");
+                    } elseif ($code === ExitCode::FAILURE || $empty) {
+                        $failures++;
+                        if ($empty && $emptyByPort[$port] >= self::MAX_EMPTY_REQUESTS) {
+                            throw new \RuntimeException(
+                                "{$emptyByPort[$port]} consecutive requests on port {$port} ran no workload commands; "
+                                . "see {$script}.http and {$directory}/server.stderr.log"
+                            );
                         }
+                        if (!$empty && !$options->has('continue-on-failure')) {
+                            return $code;
+                        }
+                        if ($monitor === null) {
+                            $reason = $empty ? "ran no workload commands on port {$port}" : 'failed';
+                            fwrite(STDERR, "Request {$number} {$reason}; continuing; artifacts retained: {$script}\n");
+                        }
+                    } elseif ($code !== 0) {
+                        return $code;
                     } elseif (!$keepWork) {
-                        RequestScript::discard($directory . '/' . $path);
-                        @rmdir(dirname($directory . '/' . $path));
+                        RequestScript::discard($script);
+                        @rmdir(dirname($script));
                     }
                     unset($active[$number]);
                     $completed++;
@@ -600,7 +628,7 @@ final class SapiSoakApplication
                 }
                 unset($request);
             }
-            return $code = $signal() === 0 ? ($failed ? ExitCode::FAILURE : 0) : 128 + $signal();
+            return $code = $signal() === 0 ? ($failures > 0 ? ExitCode::FAILURE : 0) : 128 + $signal();
         } catch (\Throwable $error) {
             $code = $error->getCode() === ExitCode::TIMEOUT ? ExitCode::TIMEOUT : ExitCode::FAILURE;
             $monitor?->stop();
@@ -615,14 +643,16 @@ final class SapiSoakApplication
             }
             pcntl_async_signals($previousAsync);
             Server::write($clientDirectory . '/exit.json', json_encode([
-                'exit' => $code, 'timeouts' => $timeouts, 'stopped' => date(DATE_ATOM),
+                'exit' => $code, 'timeouts' => $timeouts, 'failures' => $failures,
+                'empty_requests' => $emptyRequests, 'stopped' => date(DATE_ATOM),
             ], JSON_THROW_ON_ERROR) . "\n");
             $clean = $code === 0 && !$keepWork && $timeouts === 0;
             if ($clean) {
                 Fs::removeTree($clientDirectory);
             }
             if ($monitor !== null) {
-                fwrite(STDERR, "SAPI client exit={$code} seed={$seed} timeouts={$timeouts}\n"
+                fwrite(STDERR, "SAPI client exit={$code} seed={$seed} timeouts={$timeouts}"
+                    . " failures={$failures} empty_requests={$emptyRequests}\n"
                     . ($clean ? 'Successful client artifacts cleaned: ' : 'Client artifacts retained: ')
                     . $clientDirectory . "\n");
             }
@@ -651,6 +681,7 @@ Server options:
   --server-prefix ARG   Repeatable wrapper token, e.g. valgrind
   --rr                  Record the PHP server process tree in DIRECTORY/rr-trace
   --rr-chaos            Enable rr chaos scheduling (implies --rr)
+  --env NAME=VALUE      Set a child environment variable (repeatable)
   --rr-env NAME=VALUE   Set a recorded process variable (repeatable, implies --rr)
   --seed N              Seed for server startup templates (0)
   --request-timeout N   Readiness/healing/shutdown deadline in seconds (30)
@@ -705,8 +736,10 @@ No HTTP client extension is required.
 Workload HTTP timeouts retain the partial response and free the slot for another
 request. A finite run with only successes and timeouts exits 0. --stop-on-timeout
 exits 124 on the first timeout. A readiness timeout always stops the client.
---continue-on-failure keeps sending after workload exit 1, retaining failed
-requests. Finite runs still exit 1 if any workload returned 1. Startup
+Confirmed requests with no logged calls count as failures. The client continues
+until three consecutive completed requests on the same port have run no calls.
+--continue-on-failure also keeps sending after exit 1 with logged calls.
+Failed requests are retained. Finite runs exit 1 after any failure. Startup
 errors, incomplete replies and unconfirmed PHP shutdowns always stop the client.
 Restart serve after upgrading so its router confirms failed request completion.
 The server remains available after worker exits while the PHP parent is alive.
