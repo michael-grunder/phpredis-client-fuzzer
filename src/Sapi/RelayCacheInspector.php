@@ -16,6 +16,15 @@ final class RelayCacheInspector
         return hash_hmac('sha256', 'relay-cache-inspection', $workloadToken);
     }
 
+    /** @param array<string, mixed> $data */
+    public static function publish(string $path, array $data): bool
+    {
+        // Each monitor owns its temporary file. A missed sample must not stop testing.
+        $json = json_encode($data, JSON_INVALID_UTF8_SUBSTITUTE | JSON_THROW_ON_ERROR);
+        return file_put_contents($path . '.tmp', $json) === strlen($json)
+            && rename($path . '.tmp', $path);
+    }
+
     public static function serve(string $directory, string $credential): void
     {
         $path = $_SERVER['REQUEST_URI'] ?? '';
@@ -36,7 +45,7 @@ final class RelayCacheInspector
             echo '{"error":"Open the private link from bin/sapi info --cache."}';
             return;
         }
-        if (!in_array($path, ['/relay-cache/stats', '/relay-cache/heap',
+        if (!in_array($path, ['/relay-cache/overview', '/relay-cache/stats', '/relay-cache/heap',
             '/relay-cache/leases', '/relay-cache/keys'], true)
             || ($method !== 'GET' && !($path === '/relay-cache/keys' && $method === 'POST'))) {
             http_response_code(404);
@@ -44,6 +53,10 @@ final class RelayCacheInspector
             return;
         }
         try {
+            if ($path === '/relay-cache/overview') {
+                echo json_encode(self::overview($directory), JSON_THROW_ON_ERROR);
+                return;
+            }
             if (!class_exists(Relay::class)) {
                 throw new \RuntimeException('Relay is not loaded in the serving PHP.');
             }
@@ -78,6 +91,29 @@ final class RelayCacheInspector
             http_response_code(503);
             echo json_encode(['error' => $error->getMessage()], JSON_INVALID_UTF8_SUBSTITUTE);
         }
+    }
+
+    /** @return array<mixed> */
+    private static function overview(string $directory): array
+    {
+        $json = @file_get_contents($directory . '/overview.json');
+        $data = $json === false ? null : json_decode($json, true);
+        if (!is_array($data)) {
+            throw new \RuntimeException('No overview available. Start a new sapi serve run.');
+        }
+        $clients = [];
+        foreach (scandir($directory) ?: [] as $file) {
+            if (!preg_match('/^(client-[a-f0-9]{16}|last-client)\.json$/D', $file)) {
+                continue;
+            }
+            // The client can finish and move its snapshot between listing and reading.
+            $json = @file_get_contents($directory . '/' . $file);
+            $client = $json === false ? null : json_decode($json, true);
+            if (is_array($client) && is_string($client['id'] ?? null)) {
+                $clients[$client['id']] = $client;
+            }
+        }
+        return $data + ['clients' => array_values($clients), 'now' => microtime(true)];
     }
 
     /** @return array<mixed> */

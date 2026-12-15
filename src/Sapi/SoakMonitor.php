@@ -24,6 +24,8 @@ use PhpTui\Tui\Widget\Widget;
 /**
  * Tail the server's request journal without retaining the full history in memory.
  * @phpstan-import-type PoolState from Server
+ * @phpstan-import-type ProcessState from Server
+ * @phpstan-type RequestRow array{path: string, pid: int, tid: int, elapsed: float, exit: ?int, http: ?int, status: string, colour: string}
  */
 final class SoakMonitor
 {
@@ -31,13 +33,14 @@ final class SoakMonitor
     private ?Display $display = null;
     /** @var resource */
     private $events;
-    /** @var list<TableRow> */
+    /** @var list<RequestRow> */
     private array $recent = [];
     /** @var array<int, array{pid: int, path: string, started: float}> */
     private array $active = [];
     private int $started = 0;
     private int $completed = 0;
     private float $lastRender = 0;
+    private float $lastSummary = 0;
     private readonly float $since;
     /** @var PoolState|null */
     private ?array $pool = null;
@@ -100,7 +103,7 @@ final class SoakMonitor
                     || ($exit !== null && !is_int($exit))) {
                     throw new \RuntimeException('invalid request completion');
                 }
-                $this->recent[] = $this->row($event['path'], $event['pid'], (float) $event['elapsed'],
+                $this->recent[] = $this->row($event['path'], $event['pid'], $tid, (float) $event['elapsed'],
                     $exit, $event['status']);
                 $this->recent = array_slice($this->recent, -$this->history);
                 if ($exit !== 0 || $event['status'] !== 200
@@ -118,23 +121,42 @@ final class SoakMonitor
         }
         $this->compactJournal();
         $now = microtime(true);
-        if (!$force && $now - $this->lastRender < ($this->display === null && !$this->json ? 10 : 1)) {
+        if (!$force && $now - $this->lastRender < 1) {
             return;
         }
         $this->lastRender = $now;
-        $summary = sprintf('SAPI uptime=%ds requests=%d completed=%d in-flight=%d', (int) ($now - $this->since),
-            $this->started, $this->completed, $this->started - $this->completed);
-        if ($this->pool !== null) {
-            $summary .= sprintf(' workers=%d/%d parent=%s', $this->pool['workers_alive'], $this->pool['workers_expected'],
-                $this->pool['parent_alive'] ? 'up' : 'down');
+        $status = ['server' => $serverId, 'elapsed' => $now - $this->since,
+            'requests' => $this->started, 'completed' => $this->completed];
+        $processes = [];
+        foreach ($pool['processes'] ?? [] as $process) {
+            if ($process['role'] === 'parent' || $process['state'] === 'running'
+                || $now - $process['observed_at'] < 5) {
+                $processes[] = $process;
+            }
         }
+        $rows = [];
+        foreach ($this->active as $tid => $request) {
+            $rows[] = $this->row($request['path'], $request['pid'], $tid,
+                max(0, $now - $request['started']), null, null);
+        }
+        $rows = [...$rows, ...array_reverse($this->recent)];
+        RelayCacheInspector::publish($this->directory . '/overview.json', $status + [
+            'sampled' => $now, 'supervisor' => getmypid(), 'history' => $this->history,
+            'pool' => ['processes' => $processes] + ($pool ?? []), 'rows' => $rows,
+        ]);
         if ($this->json) {
-            echo json_encode(['type' => 'status', 'server' => $serverId, 'elapsed' => $now - $this->since,
-                'requests' => $this->started, 'completed' => $this->completed, 'pool' => $this->pool],
+            echo json_encode(['type' => 'status'] + $status + ['pool' => $pool],
                 JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE) . "\n";
         } elseif ($this->display !== null) {
-            $this->display->draw($this->build($serverId, $now));
-        } else {
+            $this->display->draw($this->build($serverId, $now, $processes, $rows));
+        } elseif ($force || $now - $this->lastSummary >= 10) {
+            $this->lastSummary = $now;
+            $summary = sprintf('SAPI uptime=%ds requests=%d completed=%d in-flight=%d', (int) ($now - $this->since),
+                $this->started, $this->completed, $this->started - $this->completed);
+            if ($this->pool !== null) {
+                $summary .= sprintf(' workers=%d/%d parent=%s', $this->pool['workers_alive'], $this->pool['workers_expected'],
+                    $this->pool['parent_alive'] ? 'up' : 'down');
+            }
             echo $summary . "\n";
         }
     }
@@ -159,7 +181,11 @@ final class SoakMonitor
         }
     }
 
-    private function build(string $serverId, float $now): Widget
+    /**
+     * @param list<ProcessState> $processes
+     * @param list<RequestRow> $rows
+     */
+    private function build(string $serverId, float $now, array $processes, array $rows): Widget
     {
         $elapsed = max(0, (int) ($now - $this->since));
         $metrics = TableWidget::default()
@@ -182,11 +208,7 @@ final class SoakMonitor
             ->widget($metrics);
 
         $workers = [];
-        foreach ($this->pool['processes'] ?? [] as $process) {
-            if ($process['role'] !== 'parent' && $process['state'] !== 'running'
-                && $now - $process['observed_at'] >= 5) {
-                continue;
-            }
+        foreach ($processes as $process) {
             $workers[] = TableRow::fromStrings((string) $process['pid'], ucfirst($process['role']),
                 ucfirst($process['state']),
                 $process['exit_code'] === null ? '-' : (string) $process['exit_code'],
@@ -199,15 +221,11 @@ final class SoakMonitor
             ->rows(...$workers);
         $workerTable->columnSpacing = 2;
 
-        $rows = [];
-        foreach ($this->active as $request) {
-            $rows[] = $this->row($request['path'], $request['pid'], max(0, $now - $request['started']), null, null);
-        }
         $table = TableWidget::default()
             ->header(TableRow::fromStrings('Status', 'PID', 'Time', 'Exit', 'HTTP', 'Request'))
             ->widths(Constraint::length(7), Constraint::length(8), Constraint::length(9),
                 Constraint::length(4), Constraint::length(4), Constraint::min(10))
-            ->rows(...[...$rows, ...array_reverse($this->recent)]);
+            ->rows(...array_map($this->tableRow(...), $rows));
         $table->columnSpacing = 2;
 
         return GridWidget::default()
@@ -222,7 +240,8 @@ final class SoakMonitor
                 ->widget($table));
     }
 
-    private function row(string $path, int $pid, float $elapsed, ?int $exit, ?int $http): TableRow
+    /** @return RequestRow */
+    private function row(string $path, int $pid, int $tid, float $elapsed, ?int $exit, ?int $http): array
     {
         [$status, $colour] = match (true) {
             $http === null => ['RUN', 'cyan'],
@@ -230,13 +249,19 @@ final class SoakMonitor
             $exit === 78 => ['STARTUP', 'yellow'],
             default => ['FAIL', 'red'],
         };
+        return compact('path', 'pid', 'tid', 'elapsed', 'exit', 'http', 'status', 'colour');
+    }
+
+    /** @param RequestRow $row */
+    private function tableRow(array $row): TableRow
+    {
         return TableRow::fromCells(
-            TableCell::fromLine(Line::parse("<fg={$colour}>{$status}</>")),
-            TableCell::fromString((string) $pid),
-            TableCell::fromString(sprintf('%.3fs', $elapsed)),
-            TableCell::fromString($exit === null ? '-' : (string) $exit),
-            TableCell::fromString($http === null ? '-' : (string) $http),
-            TableCell::fromString(ltrim($path, '/')),
+            TableCell::fromLine(Line::parse("<fg={$row['colour']}>{$row['status']}</>")),
+            TableCell::fromString((string) $row['pid']),
+            TableCell::fromString(sprintf('%.3fs', $row['elapsed'])),
+            TableCell::fromString($row['exit'] === null ? '-' : (string) $row['exit']),
+            TableCell::fromString($row['http'] === null ? '-' : (string) $row['http']),
+            TableCell::fromString(ltrim($row['path'], '/')),
         );
     }
 

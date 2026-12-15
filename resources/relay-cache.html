@@ -2,7 +2,7 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Relay shared cache · SAPI</title>
+<title>SAPI dashboard · Relay shared cache</title>
 <style>
 :root { color-scheme: light dark; font: 16px/1.45 Inter, system-ui, sans-serif;
     --bg: #f4f6f5; --panel: #fff; --ink: #182c25; --muted: #476054;
@@ -24,7 +24,7 @@ nav button { border: 0; border-bottom: 3px solid transparent; background: transp
 nav button[aria-current] { border-color: var(--accent); font-weight: 650; }
 button:disabled { opacity: .6; cursor: wait; }
 #status, small { color: var(--muted); }
-#content { display: grid; gap: 1rem; margin-top: 1rem; }
+#content { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1rem; margin-top: 1rem; }
 section, article { padding: 1rem; background: var(--panel); border: 1px solid var(--line); border-radius: .4rem; }
 .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); gap: .75rem; }
 strong { display: block; font-size: 1.65rem; font-variant-numeric: tabular-nums; }
@@ -33,11 +33,27 @@ table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: .9
 th, td { text-align: left; padding: .35rem .65rem; border-bottom: 1px solid var(--line);
     vertical-align: top; white-space: pre-wrap; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 th { position: sticky; top: 0; background: var(--panel); }
+.overview :is(th, td) { white-space: nowrap; }
+.overview th { color: var(--muted); font-weight: 550; }
+.overview h2 small { display: inline-block; font-weight: 400; }
+.overview td:first-child { font-weight: 650; }
+.overview .scroll { max-height: 40vh; }
+.overview .cards { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+.overview article { padding: .75rem 1rem; overflow-wrap: anywhere; }
+.overview article span { font-size: .9rem; color: var(--muted); }
+.overview strong { font-size: clamp(1.15rem, 2vw, 1.65rem); }
+.overview .green { color: var(--accent); }
+.overview .cyan { color: light-dark(#096683, #75d1ef); }
+.overview .red { color: light-dark(#ac2d21, #ffaca1); }
+.overview .yellow { color: light-dark(#865000, #ffcf80); }
+@media (max-width: 70rem) { .overview .cards { grid-template-columns: repeat(3, 1fr); } }
+@media (max-width: 36rem) { .overview .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 </style>
 <main>
-<h1>Relay shared cache</h1>
-<nav aria-label="Cache views">
-    <button data-view="stats" aria-current="page">Statistics</button>
+<h1>SAPI dashboard</h1>
+<nav aria-label="Dashboard views">
+    <button data-view="overview" aria-current="page">Overview</button>
+    <button data-view="stats">Statistics</button>
     <button data-view="endpoints">Endpoints</button>
     <button data-view="keys">Key leases</button>
     <button data-view="leases">Writer leases</button>
@@ -45,7 +61,7 @@ th { position: sticky; top: 0; background: var(--panel); }
 </nav>
 <div class="controls">
     <button id="refresh">Refresh</button>
-    <label id="live"><input type="checkbox" checked> Refresh every 5 seconds</label>
+    <label id="live"><input type="checkbox" checked> Refresh every <span>2</span> seconds</label>
     <span id="status" role="status"></span>
 </div>
 <div id="content"></div>
@@ -57,7 +73,7 @@ const content = document.querySelector('#content');
 const status = document.querySelector('#status');
 const refresh = document.querySelector('#refresh');
 const live = document.querySelector('#live');
-let view = 'stats';
+let view = 'overview';
 let version = 0;
 let timer;
 let lastStats;
@@ -75,9 +91,11 @@ function valueText(value) {
     return String(value);
 }
 
-function table(title, rows) {
+function table(title, rows, colours = [], detail = '') {
     const section = element('section');
-    section.append(element('h2', title));
+    const heading = element('h2', title);
+    if (detail) heading.append(' ', element('small', detail));
+    section.append(heading);
     if (!rows.length) {
         section.append(element('p', 'No entries reported.'));
         return section;
@@ -89,9 +107,10 @@ function table(title, rows) {
     const head = grid.createTHead().insertRow();
     for (const column of columns) head.append(element('th', column.replaceAll('_', ' ')));
     const body = grid.createTBody();
-    for (const record of rows) {
+    for (const [index, record] of rows.entries()) {
         const row = body.insertRow();
         for (const column of columns) row.insertCell().textContent = valueText(record[column]);
+        if (colours[index]) row.cells[0].className = colours[index];
     }
     scroll.append(grid);
     section.append(scroll);
@@ -114,13 +133,10 @@ function metrics(title, data) {
     return table(title, rows);
 }
 
-function statistics(data) {
+function cards(items) {
     const cards = element('div');
     cards.className = 'cards';
-    for (const [label, key] of [['Cache hits', 'hits'], ['Cache misses', 'misses'],
-        ['Evictions', 'evictions'], ['Memory used (bytes)', 'used']]) {
-        const number = (key === 'used' ? data.memory : data.stats)?.[key];
-        const before = (key === 'used' ? lastStats?.memory : lastStats?.stats)?.[key];
+    for (const [label, number, before] of items) {
         const card = element('article');
         card.append(element('span', label), element('strong', valueText(number)));
         if (typeof number === 'number' && typeof before === 'number') {
@@ -129,15 +145,82 @@ function statistics(data) {
         }
         cards.append(card);
     }
+    return cards;
+}
+
+function statistics(data) {
+    content.append(cards([['Cache hits', 'hits'], ['Cache misses', 'misses'],
+        ['Evictions', 'evictions'], ['Memory used (bytes)', 'used']].map(([label, key]) => {
+        const group = key === 'used' ? 'memory' : 'stats';
+        return [label, data[group]?.[key], lastStats?.[group]?.[key]];
+    })));
     lastStats = data;
-    content.append(cards);
     for (const [name, fields] of Object.entries(data)) {
         if (name !== 'endpoints') content.append(metrics(name, fields));
     }
 }
 
+function uptime(seconds) {
+    const days = Math.floor(seconds / 86400);
+    const clock = [seconds / 3600 % 24, seconds / 60 % 60, seconds % 60]
+        .map(n => String(Math.floor(n)).padStart(2, '0')).join(':');
+    return days ? days + 'd ' + clock : clock;
+}
+
+function overview(data) {
+    const {pool, clients, rows} = data;
+    const rate = run => (run.completed / Math.max(1, run.elapsed)).toFixed(1);
+    const stale = run => data.now - run.sampled > 5;
+    const sampled = run => new Date(run.sampled * 1000).toLocaleTimeString();
+    const name = id => id.replace(/^client-/, '');
+    const duration = row => row.elapsed.toFixed(3) + 's';
+    const busy = new Map();
+    for (const row of rows) {
+        if (row.status === 'RUN') busy.set(row.pid, (busy.get(row.pid) || 0) + 1);
+    }
+    content.append(
+        element('h2', 'Server ' + data.server + (stale(data) ? ' · Stale sample' : '')),
+        cards([['Uptime', uptime(data.elapsed)], ['Requests', data.requests],
+            ['Completed', data.completed], ['In flight', data.requests - data.completed],
+            ['Requests/s', rate(data)], ['Workers', pool.workers_alive + ' / ' + pool.workers_expected]]),
+        table('Processes',
+            pool.processes.map(p => ({Role: p.role, PID: String(p.pid), State: p.state,
+                Threads: p.threads, 'In flight': busy.get(p.pid) || 0,
+                Exit: p.exit_code, Signal: p.signal})),
+            pool.processes.map(p => p.state === 'running' ? 'green' : 'red'),
+            'Supervisor PID ' + data.supervisor + ' · ' +
+            pool.processes.reduce((sum, p) => sum + (p.threads ?? 0), 0) + ' total threads' +
+            (pool.extra_threads ? ' · ' + pool.extra_threads + ' extra per process configured' : '')),
+        table('Clients', clients.map(c => ({
+            State: c.exit !== null ? 'Exit ' + c.exit : stale(c) ? 'Stale' : 'Running',
+            Client: name(c.id), PID: String(c.pid), Seed: String(c.seed), Uptime: uptime(c.elapsed),
+            Jobs: c.jobs.includes('-') ? c.target + ' (' + c.jobs + ')' : c.jobs,
+            Requests: valueText(c.requests) + ' / ' + (c.limit ? valueText(c.limit) : '∞'),
+            Completed: c.completed, 'In flight': c.exit === null ? c.requests - c.completed : 0,
+            'Requests/s': rate(c), Failed: c.failed, Timeouts: c.timeouts,
+            Sampled: sampled(c),
+        })), clients.map(c => c.exit ? 'red' : c.exit === null && stale(c) ? 'yellow' : 'green'),
+            'Active clients and the most recent exit'),
+        table('Server requests',
+            rows.map(r => ({Status: r.status, PID: String(r.pid), TID: String(r.tid),
+                Time: duration(r), Exit: r.exit, HTTP: r.http,
+                Client: name(r.path.split('/')[2] || ''), Request: r.path.split('/').at(-1)})),
+            rows.map(r => r.colour), 'In flight and last ' + data.history +
+            ' completed · Sampled ' + sampled(data)));
+    const requests = clients.flatMap(c => c.rows.map(r => ({
+        Status: r.status === 'RUN' && c.exit !== null ? 'STOPPED' : r.status,
+        Client: name(c.id), '#': r.number, Seed: String(r.seed),
+        Time: duration(r), Exit: r.exit, Request: r.path.split('/').at(-1),
+    })));
+    if (requests.length) content.append(table('Client requests',
+        requests, clients.flatMap(c => c.rows.map(r => r.colour)),
+        'In flight and last 10 completed per client'));
+}
+
 function render(data) {
     content.replaceChildren();
+    content.className = view;
+    if (view === 'overview') return overview(data);
     if (view === 'stats') return statistics(data);
     if (view === 'endpoints') {
         const entries = Object.entries(data.endpoints ?? {});
@@ -180,7 +263,11 @@ async function load(capture = false) {
         if (pending) {
             status.textContent = 'Waiting for the next Relay workload to finish…';
         } else {
+            const offsets = [...content.querySelectorAll('.scroll')].map(s => [s.scrollLeft, s.scrollTop]);
             render(data);
+            content.querySelectorAll('.scroll').forEach((s, i) => {
+                if (offsets[i]) s.scrollTo(...offsets[i]);
+            });
             status.textContent = data.captured ? 'Captured ' + new Date(data.captured).toLocaleString()
                 : 'Updated ' + new Date().toLocaleTimeString();
         }
@@ -190,7 +277,7 @@ async function load(capture = false) {
         if (request === version) {
             refresh.disabled = false;
             if (pending || (!live.hidden && live.firstElementChild.checked)) {
-                timer = setTimeout(() => load(), pending ? 2000 : 5000);
+                timer = setTimeout(() => load(), pending || view === 'overview' ? 2000 : 5000);
             }
         }
     }
@@ -201,7 +288,8 @@ for (const button of document.querySelectorAll('[data-view]')) {
         document.querySelector('[aria-current]').removeAttribute('aria-current');
         button.setAttribute('aria-current', 'page');
         view = button.dataset.view;
-        live.hidden = !['stats', 'endpoints'].includes(view);
+        live.hidden = !['overview', 'stats', 'endpoints'].includes(view);
+        live.querySelector('span').textContent = view === 'overview' ? '2' : '5';
         refresh.textContent = view === 'keys' ? 'Request key snapshot' : 'Refresh';
         content.replaceChildren();
         load();

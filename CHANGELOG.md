@@ -23,6 +23,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- The SAPI interruption test now waits for a partial response from any
+  concurrent request, since workers can start them in any order.
+
 - Resolve PHPStan type errors in the command invocation callback and the
   `KEYS` random prefix bound.
 
@@ -47,6 +50,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Previously Relay-vs-PhpRedis runs diverged on identical `TypeError`s.
 
 ### Added
+
+- The dashboard linked by `bin/sapi info --cache` now opens on a live
+  overview of server processes, threads, client jobs and request history.
+  It works without Relay and with terminal dashboards disabled.
 
 - Support repeatable `--env NAME=VALUE` and YAML `env` lists for
   `bin/harness` and `bin/sapi serve` child processes with or without rr.

@@ -353,7 +353,7 @@ final class SapiSoakApplication
             if ($options->has('cache')) {
                 if (!$running || ($metadata['cache_inspector'] ?? false) !== true
                     || !is_string($metadata['token'] ?? null)) {
-                    throw new \RuntimeException('start a new sapi serve run to inspect its Relay cache');
+                    throw new \RuntimeException('start a new sapi serve run to open its dashboard');
                 }
                 echo 'http://' . $browserAddress . '/relay-cache/#'
                     . RelayCacheInspector::credential($metadata['token']) . "\n";
@@ -389,7 +389,7 @@ final class SapiSoakApplication
             echo 'Client: ' . $this->clientCommand($directory) . "\n";
             if ($running) {
                 if (($metadata['cache_inspector'] ?? false) === true) {
-                    echo 'Relay cache: bin/sapi info ' . $discovery->tag($directory) . " --cache\n";
+                    echo 'Dashboard: bin/sapi info ' . $discovery->tag($directory) . " --cache\n";
                 }
                 echo 'Stop: kill -TERM ' . $metadata['pid'] . "\n";
             }
@@ -477,9 +477,9 @@ final class SapiSoakApplication
             'stop_on_timeout' => $stopOnTimeout,
         ], JSON_PRETTY_PRINT | JSON_THROW_ON_ERROR) . "\n");
         fwrite(STDERR, "SAPI client artifacts: {$clientDirectory}\nSeed: {$seed}\n");
-        $monitor = !$options->has('no-tui') && stream_isatty(STDOUT)
-            ? new ClientMonitor((new ServerDiscovery(sys_get_temp_dir()))->tag($directory), $seed, $requests, $jobs)
-            : null;
+        $tui = !$options->has('no-tui') && stream_isatty(STDOUT);
+        $monitor = new ClientMonitor((new ServerDiscovery(sys_get_temp_dir()))->tag($directory),
+            $seed, $requests, $jobs, $clientDirectory, $tui);
         $targetJobs = $minJobs;
         $stopped = 0;
         $previousAsync = pcntl_async_signals(true);
@@ -490,7 +490,7 @@ final class SapiSoakApplication
         }
         $signal = static function () use (&$stopped, $monitor, &$targetJobs): int {
             if ($stopped === 0) {
-                $monitor?->render($targetJobs);
+                $monitor->render($targetJobs);
             }
             return $stopped;
         };
@@ -538,13 +538,13 @@ final class SapiSoakApplication
                     if (!rename($target . '/' . $name . '.tmp', $directory . '/' . $path)) {
                         throw new \RuntimeException('cannot publish request script');
                     }
-                    if ($monitor === null) {
+                    if (!$tui) {
                         echo "Request " . ($index + 1) . " seed={$requestSeed} path={$path} jobs={$targetJobs}\n";
                     }
-                    $monitor?->started($index + 1, $requestSeed, $path);
+                    $monitor->started($index + 1, $requestSeed, $path);
                     $active[++$index] = ['exchange' => $http->exchange(
                         $path, $directory . '/' . $path . '.http', $signal,
-                        $monitor === null, returnTimeout: true,
+                        !$tui, returnTimeout: true,
                     ), 'path' => $path, 'port' => $port];
                     $active[$index]['exchange']->current();
                 }
@@ -577,13 +577,13 @@ final class SapiSoakApplication
                             $emptyByPort[$port] = 0;
                         }
                     }
-                    $monitor?->completed($number, $code, $empty);
-                    if ($monitor === null) {
+                    $monitor->completed($number, $code, $empty);
+                    if (!$tui) {
                         echo "Completed request {$number} exit={$code} path={$path}\n";
                     }
                     if ($code === ExitCode::TIMEOUT) {
                         $timeouts++;
-                        if ($monitor === null) {
+                        if (!$tui) {
                             fwrite(STDERR, "Request {$number} timed out; partial response retained: {$directory}/{$path}.http\n");
                         }
                         if ($stopOnTimeout) {
@@ -600,7 +600,7 @@ final class SapiSoakApplication
                         if (!$empty && !$options->has('continue-on-failure')) {
                             return $code;
                         }
-                        if ($monitor === null) {
+                        if (!$tui) {
                             $reason = $empty ? "ran no workload commands on port {$port}" : 'failed';
                             fwrite(STDERR, "Request {$number} {$reason}; continuing; artifacts retained: {$script}\n");
                         }
@@ -631,11 +631,12 @@ final class SapiSoakApplication
             return $code = $signal() === 0 ? ($failures > 0 ? ExitCode::FAILURE : 0) : 128 + $signal();
         } catch (\Throwable $error) {
             $code = $error->getCode() === ExitCode::TIMEOUT ? ExitCode::TIMEOUT : ExitCode::FAILURE;
-            $monitor?->stop();
+            $monitor->stop();
             fwrite(STDERR, $error->getMessage() . "\n");
             return $code;
         } finally {
-            $monitor?->stop();
+            $monitor->stop();
+            $monitor->render($targetJobs, $code);
             unset($request);
             $active = [];
             foreach ($handlers as $signalNumber => $handler) {
@@ -650,7 +651,7 @@ final class SapiSoakApplication
             if ($clean) {
                 Fs::removeTree($clientDirectory);
             }
-            if ($monitor !== null) {
+            if ($tui) {
                 fwrite(STDERR, "SAPI client exit={$code} seed={$seed} timeouts={$timeouts}"
                     . " failures={$failures} empty_requests={$emptyRequests}\n"
                     . ($clean ? 'Successful client artifacts cleaned: ' : 'Client artifacts retained: ')
@@ -685,7 +686,7 @@ Server options:
   --rr-env NAME=VALUE   Set a recorded process variable (repeatable, implies --rr)
   --seed N              Seed for server startup templates (0)
   --request-timeout N   Readiness/healing/shutdown deadline in seconds (30)
-  --history N           Recent completed requests in the TUI, 1..1000 (10)
+  --history N           Recent completions in both server views, 1..1000 (10)
   --no-tui              Plain events and periodic uptime/request totals
   --daemon              Detach; write events and totals to supervisor.log
   --json                JSON Lines: ready/request/status/exit events, no TUI
@@ -710,7 +711,7 @@ Client options (before --):
 The TUI shows a 12-character server tag. info defaults to latest and prints
 full paths, startup settings, logs and a client command; list shows all running
 servers for this user/temp directory. info --cache prints the private browser
-link for Relay stats, endpoint counters, key leases and heap allocations.
+link for live server and client progress, Relay stats, leases and heap allocations.
 
 Serve publishes path pointers in the temp directory as rct-sapi-UID-HASH and
 rct-sapi-UID-latest (normally /tmp). Clients without a selector use latest.

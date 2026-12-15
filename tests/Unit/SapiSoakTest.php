@@ -7,6 +7,7 @@ namespace Mgrunder\RedisClientTester\Tests\Unit;
 use Mgrunder\RedisClientTester\Cli\ExitCode;
 use Mgrunder\RedisClientTester\Commands\Command\get;
 use Mgrunder\RedisClientTester\Harness\Fs;
+use Mgrunder\RedisClientTester\Sapi\RelayCacheInspector;
 use Mgrunder\RedisClientTester\Sapi\RelayKeySnapshot;
 use Mgrunder\RedisClientTester\Sapi\Request;
 use Mgrunder\RedisClientTester\Sapi\RequestScript;
@@ -80,7 +81,8 @@ final class SapiSoakTest extends TestCase
         $monitor = new SoakMonitor($this->directory, 2, false);
         $events = [];
         foreach (['old', 'failed', 'passed', 'running'] as $index => $name) {
-            $event = ['path' => '/' . $name . '.php', 'pid' => 100 + $index, 'started' => microtime(true)];
+            $event = ['path' => '/' . $name . '.php', 'pid' => 100 + $index,
+                'tid' => 200 + $index, 'started' => microtime(true)];
             $events[] = $event + ['event' => 'start'];
             if ($name !== 'running') {
                 $events[] = $event + ['event' => 'finish', 'elapsed' => 0.125,
@@ -121,6 +123,15 @@ final class SapiSoakTest extends TestCase
             self::assertMatchesRegularExpression('/104\s+Worker\s+Exited\s+-\s+9/', $screen);
             self::assertMatchesRegularExpression('/105\s+Worker\s+Exited\s+0\s+-/', $screen);
             self::assertMatchesRegularExpression('/106\s+Worker\s+Missing\s+-\s+-/', $screen);
+
+            $snapshot = json_decode((string) file_get_contents($this->directory . '/overview.json'),
+                true, flags: JSON_THROW_ON_ERROR);
+            self::assertIsArray($snapshot);
+            self::assertSame(4, $snapshot['requests']);
+            self::assertSame(3, $snapshot['completed']);
+            self::assertIsArray($snapshot['rows']);
+            self::assertSame([203, 202, 201], array_column($snapshot['rows'], 'tid'));
+            self::assertSame(['RUN', 'OK', 'FAIL'], array_column($snapshot['rows'], 'status'));
 
             foreach ($pool['processes'] as &$process) {
                 $process['observed_at'] -= 10;
@@ -459,7 +470,7 @@ final class SapiSoakTest extends TestCase
     public function testTimedOutRequestKeepsItsEvidenceAndFreesItsJobSlot(): void
     {
         $this->environment['SAPI_TEST_OUTCOME'] = 'timeout-first';
-        $this->startServer();
+        $connection = $this->startServer();
         self::assertSame(0, proc_close($this->client('timeout', extra: [
             '--jobs=1-2', '--request-timeout=0.5',
         ])));
@@ -475,6 +486,13 @@ final class SapiSoakTest extends TestCase
         self::assertStringContainsString('partial reply', (string) file_get_contents($captures[0]));
         self::assertStringContainsString('"timeouts":1', (string)
             file_get_contents(dirname($captures[0], 2) . '/exit.json'));
+        $reply = $this->raw($connection, 'relay-cache/overview', false,
+            RelayCacheInspector::credential($connection['token']));
+        self::assertStringContainsString('"timeouts":1', $reply);
+        self::assertStringContainsString('"status":"TIMEOUT"', $reply);
+        self::assertStringContainsString('"jobs":"1-2"', $reply);
+        self::assertStringNotContainsString('--commands', $reply);
+        self::assertStringNotContainsString($this->directory, $reply);
         $this->stopServer();
     }
 
@@ -546,7 +564,9 @@ final class SapiSoakTest extends TestCase
             $deadline = microtime(true) + 5;
             do {
                 $responses = glob($this->directory . '/server/clients/*/0/*.php.http') ?: [];
-                if (count($responses) === 3 && str_contains((string) file_get_contents($responses[2]), 'partial reply')) {
+                // Workers can start the three requests in any order.
+                if (count($responses) === 3 && array_any($responses, static fn (string $path): bool =>
+                    str_contains((string) file_get_contents($path), 'partial reply'))) {
                     break;
                 }
                 usleep(10000);
@@ -556,7 +576,9 @@ final class SapiSoakTest extends TestCase
             proc_terminate($client, SIGTERM);
             $code = proc_close($client);
         }
-        self::assertSame(143, $code);
+        self::assertSame(143, $code, (string) file_get_contents($this->directory . '/interrupted.err'));
+        self::assertStringContainsString('"exit":143', (string)
+            file_get_contents($this->directory . '/server/last-client.json'));
         self::assertCount(3, glob($this->directory . '/server/clients/*/0/*.php.http') ?: []);
         self::assertTrue(posix_kill($connection['pid'], 0));
         $this->stopServer();
@@ -754,7 +776,23 @@ final class SapiSoakTest extends TestCase
         self::assertNotSame($connection['token'], $key);
         $page = $this->raw($connection, 'relay-cache/', false);
         self::assertStringContainsString('Relay shared cache', $page);
+        self::assertStringContainsString('data-view="overview" aria-current="page"', $page);
         self::assertStringNotContainsString($key, $page);
+        $path = 'relay-cache/overview';
+        self::assertStringContainsString('403 Forbidden', $this->raw($connection, $path));
+        self::assertStringContainsString('404 Not Found', $this->raw($connection, $path, false, $key, 'POST'));
+        $overview = $this->raw($connection, $path, false, $key);
+        self::assertStringNotContainsString($connection['token'], $overview);
+        self::assertStringNotContainsString('php_args', $overview);
+        $run = json_decode(explode("\r\n\r\n", $overview, 2)[1], true, flags: JSON_THROW_ON_ERROR);
+        self::assertIsArray($run);
+        self::assertSame($connection['pid'], $run['supervisor']);
+        self::assertSame(0, $run['requests']);
+        self::assertSame([], $run['clients']);
+        self::assertIsArray($run['pool']);
+        self::assertSame(2, $run['pool']['workers_expected']);
+        self::assertIsArray($run['pool']['processes']);
+        self::assertNotEmpty(array_column($run['pool']['processes'], 'threads'));
         self::assertStringContainsString('403 Forbidden', $this->raw($connection, 'relay-cache/stats'));
         self::assertStringContainsString('403 Forbidden', $this->raw(
             [...$connection, 'token' => $key], 'ready',

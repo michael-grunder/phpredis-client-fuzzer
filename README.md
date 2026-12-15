@@ -1227,7 +1227,7 @@ request journal in `/proc`, so stale/reused PIDs are excluded and busy workers
 do not make a running server disappear. No HTTP requests or Redis commands are
 sent, and no workload artifacts are created by inspection.
 
-#### Inspect Relay's shared cache in a browser
+#### Monitor SAPI runs and Relay's shared cache in a browser
 
 Run `bin/sapi info --cache` and open the private URL it prints. To select a
 particular server, use `bin/sapi info a1b2c3d4e5f6 --cache` with its TUI tag.
@@ -1235,6 +1235,18 @@ Start a fresh server after upgrading. The link grants inspection access for
 that run. Its fragment stays in the browser and is sent to the data endpoints
 in a separate request header. Keep the link private.
 
+- **Overview** opens by default and refreshes every two seconds. It shows
+  server uptime, request totals and throughput, worker health, OS thread
+  counts per process and the configured extra threads. The server table
+  lists running requests and the most recent completions with PID, thread
+  ID, duration, exit code and HTTP status.
+  Each active client and the last client to stop show their own seed,
+  job target and configured range, progress, failures, timeouts and last
+  ten completions. A client can time out while the server is still working.
+  The monitors publish independent snapshots about once a second in the
+  private run directory, including with `--no-tui` or `--daemon`. Compare
+  sample times when counts differ. The page marks running processes stale
+  after five seconds without an update. This view works without Relay.
 - **Statistics** shows hits, misses, evictions and memory usage, including the
   change since the previous sample. **Endpoints** shows each endpoint's cached
   key counts by database, writers, flushes and tracking stats as reported by
@@ -1267,8 +1279,9 @@ wrappers, the worker count includes other tracked descendants. The
 request table shows running requests first, followed by the newest completed
 requests, with coloured status, worker PID, elapsed time, exit code, HTTP status
 and request path. php-tui sizes and clips the widgets to the terminal.
-`--history=N` bounds completed rows retained in the TUI (default 10, range 1..1000);
-it is independent of how many rows fit on screen. `--no-tui`, or redirected stdout, emits
+`--history=N` bounds completed server rows in the TUI and browser
+(default 10, range 1..1000). It is independent of how many rows fit on
+screen. `--no-tui`, or redirected stdout, emits
 request events and periodic totals instead. To detach the supervisor and write
 its output to `supervisor.log`, add `--daemon` to `serve`. Startup waits for a
 successful readiness check before printing the client command. The daemon uses

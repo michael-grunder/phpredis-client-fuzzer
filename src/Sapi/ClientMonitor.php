@@ -21,20 +21,24 @@ use PhpTui\Tui\Text\Title;
 use PhpTui\Tui\Widget\Borders;
 use PhpTui\Tui\Widget\Direction;
 
-/** Client-local progress; never consumes the server's shared request journal. */
+/**
+ * Client-local progress, independent of the server's request journal.
+ * @phpstan-type RequestRow array{number: int, seed: int, path: string, elapsed: float, exit: ?int, status: string, colour: string}
+ */
 final class ClientMonitor
 {
     private ?Terminal $terminal = null;
     private ?Display $display = null;
     /** @var array<int, array{path: string, seed: int, started: float}> */
     private array $active = [];
-    /** @var list<TableRow> */
+    /** @var list<RequestRow> */
     private array $recent = [];
     private int $started = 0;
     private int $completed = 0;
     private int $failed = 0;
     private int $timeouts = 0;
     private float $lastRender = 0;
+    private float $lastSample = 0;
     private readonly float $since;
 
     public function __construct(
@@ -42,6 +46,8 @@ final class ClientMonitor
         private readonly int $seed,
         private readonly int $requests,
         private readonly string $jobs,
+        private readonly ?string $clientDirectory = null,
+        private readonly bool $tui = true,
     ) {
         $this->since = microtime(true);
     }
@@ -67,13 +73,38 @@ final class ClientMonitor
         }
     }
 
-    public function render(int $targetJobs): void
+    public function render(int $targetJobs, ?int $exit = null): void
     {
         $now = microtime(true);
-        if ($now - $this->lastRender < 0.25) {
+        if ($exit === null && $now - $this->lastRender < ($this->tui ? 0.25 : 1)) {
             return;
         }
         $this->lastRender = $now;
+        $rows = [];
+        foreach ($this->active as $number => $request) {
+            $rows[] = $this->row($number, $request['seed'], $request['path'], $now - $request['started'], null);
+        }
+        $rows = [...$rows, ...array_reverse($this->recent)];
+        if ($this->clientDirectory !== null && ($exit !== null || $now - $this->lastSample >= 1)) {
+            $this->lastSample = $now;
+            $directory = dirname($this->clientDirectory, 2);
+            $id = basename($this->clientDirectory);
+            $path = $directory . '/' . $id . '.json';
+            $published = RelayCacheInspector::publish($path, [
+                'id' => $id, 'pid' => getmypid(), 'sampled' => $now,
+                'elapsed' => $now - $this->since, 'seed' => $this->seed,
+                'limit' => $this->requests, 'requests' => $this->started,
+                'completed' => $this->completed, 'failed' => $this->failed,
+                'timeouts' => $this->timeouts, 'jobs' => $this->jobs,
+                'target' => $targetJobs, 'exit' => $exit, 'rows' => $rows,
+            ]);
+            if ($published && $exit !== null) {
+                rename($path, $directory . '/last-client.json');
+            }
+        }
+        if (!$this->tui || $exit !== null) {
+            return;
+        }
         if ($this->display === null) {
             $this->terminal = Terminal::new();
             $this->display = DisplayBuilder::default(PhpTermBackend::new($this->terminal))->fullscreen()->build();
@@ -93,15 +124,11 @@ final class ClientMonitor
                     'Jobs', $targetJobs . ' (configured ' . $this->jobs . ')'),
                 TableRow::fromStrings('Timeouts', number_format($this->timeouts)),
             );
-        $rows = [];
-        foreach ($this->active as $number => $request) {
-            $rows[] = $this->row($number, $request['seed'], $request['path'], $now - $request['started'], null);
-        }
         $table = TableWidget::default()
             ->header(TableRow::fromStrings('Status', '#', 'Seed', 'Time', 'Exit', 'Request'))
             ->widths(Constraint::length(7), Constraint::length(8), Constraint::length(10),
                 Constraint::length(9), Constraint::length(4), Constraint::min(10))
-            ->rows(...[...$rows, ...array_reverse($this->recent)]);
+            ->rows(...array_map($this->tableRow(...), $rows));
         $table->columnSpacing = 2;
         $this->display->draw(GridWidget::default()
             ->direction(Direction::Vertical)
@@ -114,6 +141,7 @@ final class ClientMonitor
             ));
     }
 
+    /** @return RequestRow */
     private function row(
         int $number,
         int $seed,
@@ -121,7 +149,7 @@ final class ClientMonitor
         float $elapsed,
         ?int $exit,
         bool $empty = false,
-    ): TableRow {
+    ): array {
         [$status, $colour] = $empty ? ['EMPTY', 'yellow'] : match ($exit) {
             null => ['RUN', 'cyan'],
             0 => ['OK', 'green'],
@@ -129,13 +157,19 @@ final class ClientMonitor
             ExitCode::TIMEOUT => ['TIMEOUT', 'yellow'],
             default => ['FAIL', 'red'],
         };
+        return compact('number', 'seed', 'path', 'elapsed', 'exit', 'status', 'colour');
+    }
+
+    /** @param RequestRow $row */
+    private function tableRow(array $row): TableRow
+    {
         return TableRow::fromCells(
-            TableCell::fromLine(Line::parse("<fg={$colour}>{$status}</>")),
-            TableCell::fromString((string) $number),
-            TableCell::fromString((string) $seed),
-            TableCell::fromString(sprintf('%.3fs', max(0, $elapsed))),
-            TableCell::fromString($exit === null ? '-' : (string) $exit),
-            TableCell::fromString(basename($path)),
+            TableCell::fromLine(Line::parse("<fg={$row['colour']}>{$row['status']}</>")),
+            TableCell::fromString((string) $row['number']),
+            TableCell::fromString((string) $row['seed']),
+            TableCell::fromString(sprintf('%.3fs', max(0, $row['elapsed']))),
+            TableCell::fromString($row['exit'] === null ? '-' : (string) $row['exit']),
+            TableCell::fromString(basename($row['path'])),
         );
     }
 

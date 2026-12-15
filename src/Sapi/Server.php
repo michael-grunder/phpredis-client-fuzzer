@@ -13,8 +13,8 @@ use Mgrunder\RedisClientTester\Harness\SanitizerReport;
 
 /**
  * One server lifetime, including concurrent requests, idle periods and worker supervision.
- * @phpstan-type ProcessState array{pid: int, role: string, state: string, exit_code: ?int, signal: ?int, wait_status: ?int, core_dumped: ?bool, source: string, phase: string, observed_at: float}
- * @phpstan-type PoolState array{workers_alive: int, workers_expected: int, parent_alive: bool, processes: list<ProcessState>, reason: ?string}
+ * @phpstan-type ProcessState array{pid: int, role: string, state: string, threads?: int, exit_code: ?int, signal: ?int, wait_status: ?int, core_dumped: ?bool, source: string, phase: string, observed_at: float}
+ * @phpstan-type PoolState array{workers_alive: int, workers_expected: int, parent_alive: bool, extra_threads?: ?int, processes: list<ProcessState>, reason: ?string}
  */
 final class Server
 {
@@ -542,6 +542,9 @@ PHP;
             } elseif (!isset($this->states[$pid])) {
                 $this->observe($pid, 'running', null, null, null, null, '/proc/stat');
             }
+            if (isset($fields[17]) && $this->states[$pid]['state'] === 'running') {
+                $this->states[$pid]['threads'] = (int) $fields[17]; // num_threads, field 20.
+            }
         }
     }
 
@@ -669,7 +672,8 @@ PHP;
             }
         }
         return ['workers_alive' => $workers, 'workers_expected' => $this->workers, 'parent_alive' => $parent,
-            'processes' => array_values($this->states), 'reason' => $this->reason];
+            'extra_threads' => $this->threads, 'processes' => array_values($this->states),
+            'reason' => $this->reason];
     }
 
     /** @return array{pool: PoolState, before_shutdown: ?PoolState, stderr_tail: string, rr_trace: ?string, rr_problem: ?string, cores: list<string>} */
