@@ -12,6 +12,68 @@ use PHPUnit\Framework\TestCase;
 #[RequiresPhpExtension('pcntl')]
 final class ForkPoolTest extends TestCase
 {
+    #[RequiresPhpExtension('posix')]
+    public function testDescriptorsBeyondTheSelectLimitAreCollected(): void
+    {
+        $limits = posix_getrlimit(POSIX_RLIMIT_NOFILE);
+        self::assertIsArray($limits);
+        [$soft, $hard] = array_values($limits);
+        if (is_int($hard) && $hard < 1200) {
+            self::markTestSkipped('The hard descriptor limit is too low');
+        }
+        if (is_int($soft) && $soft < 1200
+            && !posix_setrlimit(POSIX_RLIMIT_NOFILE, 1200, is_int($hard) ? $hard : -1)) {
+            self::markTestSkipped('The descriptor limit cannot be raised');
+        }
+
+        $held = [];
+        try {
+            for ($i = 0; $i < 1050; $i++) {
+                $held[] = fopen('/dev/null', 'r');
+            }
+            $output = self::stream();
+            $status = (new ForkPool($output, self::stream()))->run(
+                1,
+                static fn (int $index, $stream): int => fwrite($stream, 'done') === 4
+                    ? ExitCode::SUCCESS : ExitCode::FAILURE,
+            );
+        } finally {
+            foreach ($held as $stream) {
+                if (is_resource($stream)) {
+                    fclose($stream);
+                }
+            }
+            if (is_int($soft) && $soft < 1200) {
+                posix_setrlimit(POSIX_RLIMIT_NOFILE, $soft, is_int($hard) ? $hard : -1);
+            }
+        }
+
+        self::assertSame(ExitCode::SUCCESS, $status);
+        self::assertSame('done', self::contents($output));
+    }
+
+    #[RequiresPhpExtension('posix')]
+    public function testAStopSignalPreventsFurtherForks(): void
+    {
+        $error = self::stream();
+        $parent = posix_getpid();
+
+        $status = (new ForkPool(self::stream(), $error))->run(
+            400,
+            static function (int $index, $stream) use ($parent): int {
+                if ($index === 0) {
+                    posix_kill($parent, SIGTERM);
+                }
+                sleep(10);
+
+                return ExitCode::SUCCESS;
+            },
+        );
+
+        self::assertSame(ExitCode::FAILURE, $status);
+        self::assertStringContainsString('interrupted before starting child', self::contents($error));
+    }
+
     public function testEveryChildResultIsCollectedWhole(): void
     {
         $output = self::stream();

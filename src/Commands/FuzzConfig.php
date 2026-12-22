@@ -7,6 +7,7 @@ use Relay\Cluster;
 use Redis;
 use RedisCluster;
 use Mgrunder\RedisClientTester\KeyAccessSampler;
+use Mgrunder\RedisClientTester\Utilities;
 use Mgrunder\RedisClientTester\Values\ValueCorpus;
 
 /**
@@ -261,7 +262,7 @@ class FuzzConfig {
 
         $this->slot_policy = match (true) {
             $crossslot_capable => SlotPolicy::Unconstrained,
-            $this->cluster && $this->shards > 1 && $this->pctChance($this->crossslot) => SlotPolicy::CrossSlot,
+            $this->cluster && $this->shards > 1 && Utilities::randomChance($this->crossslot) => SlotPolicy::CrossSlot,
             default => SlotPolicy::SameSlot,
         };
 
@@ -397,13 +398,6 @@ class FuzzConfig {
         return sprintf("%s:%d", $type, $n);
     }
 
-    private function pctChance(float $chance): bool {
-        if ($chance == 0.0)
-            return false;
-
-        return (mt_rand() / mt_getrandmax()) < $chance;
-    }
-
     /* Hash tag for the next generated key, honoring the active slot scope.
        CrossSlot walks distinct tags so a key set genuinely spans slots instead
        of colliding on one by chance. */
@@ -416,7 +410,7 @@ class FuzzConfig {
     }
 
     public function getRandomKey(string $type, ?int $shard = null): string {
-        if ($type == Command::ANY || $this->pctChance($this->wrongtype))
+        if ($type == Command::ANY || Utilities::randomChance($this->wrongtype))
             $type = $this->getRandomType();
 
         $shard ??= $this->nextShard();
@@ -458,9 +452,9 @@ class FuzzConfig {
         if ($rng & 2)
             $pattern .= rand(1, 9);
         else if ($rng & 4)
-            $pattern = $this->getRandomType();
+            $pattern .= $this->getRandomType();
         else if ($rng & 8)
-            $pattern = $this->getRandomString();
+            $pattern .= $this->getRandomString();
 
         if ($rng & 16)
             $pattern .= '*';
@@ -500,7 +494,8 @@ class FuzzConfig {
     public function getRandomMember(string $type, array $qualifiers = []): string {
         $qualifiers[] = '';
 
-        if (($suffix = array_rand($qualifiers))) {
+        $suffix = $qualifiers[array_rand($qualifiers)];
+        if ($suffix !== '') {
             $type .= ":$suffix";
         }
 
@@ -545,20 +540,6 @@ class FuzzConfig {
         $count ??= rand(1, $this->members);
         for ($i = 0; $i < $count; $i++) {
             $result[] = $this->getRandomValue($client, $type);
-        }
-
-        return $result;
-    }
-
-    /**
-     * @return array<string, mixed>
-     */
-    public function getHash(Redis|Relay $client): array {
-        $result = [];
-
-        for ($i = 0; $i < rand(1, $this->members); $i++) {
-            $value = $this->getRandomValue($client, 'field');
-            $result[$this->getRandomMember("field")] = $value;
         }
 
         return $result;
@@ -613,81 +594,30 @@ class FuzzConfig {
     /* Convert a keyname in a deterministic way to a fuzzing key given
        ouc active configuration */
     public function toFuzzingKey(string $type, string $key): string {
-        $h = intval(hexdec(hash('xxh64', $key)));
+        /* 15 hex digits always fit a non-negative PHP integer. */
+        $h = (int) hexdec(substr(hash('xxh64', $key), 0, 15));
 
         return $this->getKey($type, $h % $this->shards, $h % $this->keys);
     }
 
-    /** @return array{float|string, float|string} */
-    public function randomScoreRange(): array {
-        [$min, $max] = [$this->getRandomFloat(), $this->getRandomFloat()];
-
-        if ($max < $min)
-            [$max, $min] = [$min, $max];
-
-        $rng = rand();
-
-        if ($rng & 0b111)
-            $min = '-inf';
-        if ($rng & 0b111000)
-            $max = '+inf';
-
-        return [$min, $max];
-    }
-
-    /** @return int[] */
+    /**
+     * Inclusive index range, counted from the head or (negative) the tail.
+     * One in eight ranges is left unordered so clients that evaluate ranges
+     * themselves still see inverted bounds.
+     *
+     * @return array{int, int}
+     */
     public function randomRange(?int $maxlen = null): array {
         $maxlen ??= $this->members;
 
         if ($maxlen <= 0)
             return [0, -1];
 
-        $direction = rand(0, 1) === 0 ? 'ltr' : 'rtl';
-        $start = rand(0, $maxlen - 1);
-        $end = rand(0, $maxlen - 1);
+        $offset = rand(0, 1) === 0 ? 0 : -$maxlen;
+        $start = $offset + rand(0, $maxlen - 1);
+        $end = $offset + rand(0, $maxlen - 1);
 
-        if ($direction === 'ltr' && $start > $end) {
-            $temp = $start;
-            $start = $end;
-            $end = $temp;
-        }
-
-        if ($direction === 'rtl') {
-            $start = -($maxlen - $start);
-            $end = -($maxlen - $end);
-
-            if ($start < $end) {
-                $temp = $start;
-                $start = $end;
-                $end = $temp;
-            }
-        }
-
-        return [$start, $end];
-    }
-
-    /**
-     * @return string[]
-     */
-    public static function randomLexRange(): array {
-        return [self::randomLexArg(), self::randomLexArg()];
-    }
-
-    public static function randomLexArg(): string {
-        $rng = rand();
-
-        if ($rng & 1)
-            return '-';
-        else if ($rng & 2)
-            return '+';
-
-        $result = $rng & 4 ? '[' : '(';
-
-        for ($i = 0; $i < 1 + ($rng % 4); $i++) {
-            $result .= self::ALPHABET[rand(0, strlen(self::ALPHABET) - 1)];
-        }
-
-        return $result;
+        return $start > $end && rand(0, 7) !== 0 ? [$end, $start] : [$start, $end];
     }
 
     public function getRandomDB(): int {

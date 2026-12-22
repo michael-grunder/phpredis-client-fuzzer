@@ -62,7 +62,16 @@ final class TesterEndpoint
         $steps = $this->boundedInt($parameters['steps'] ?? null, $this->configuration->maxSteps);
         $seconds = $this->boundedFloat($parameters['seconds'] ?? null, $this->configuration->maxSeconds);
         $seed = $this->optionalInt($parameters['seed'] ?? null) ?? $this->configuration->seed;
-        $commands = $this->commands($parameters['commands'] ?? null) ?? $this->configuration->commands;
+        $commands = $this->configuration->commands;
+        $commandGroups = $this->configuration->commandGroups;
+        $requested = $this->commands($parameters['commands'] ?? null);
+        if ($requested !== null) {
+            // Groups are ANDed, so a request can only narrow the server's filter.
+            if ($commands !== []) {
+                $commandGroups = [$commands, ...$commandGroups];
+            }
+            $commands = $requested;
+        }
 
         return new RunConfiguration(
             maxSteps: $steps,
@@ -80,7 +89,7 @@ final class TesterEndpoint
             wrongTypeChance: $this->configuration->wrongTypeChance,
             crossSlotChance: $this->configuration->crossSlotChance,
             commands: $commands,
-            commandGroups: $this->configuration->commandGroups,
+            commandGroups: $commandGroups,
             weights: $this->configuration->weights,
             raw: $this->configuration->raw,
             includeBlocking: $this->configuration->includeBlocking,
@@ -134,7 +143,8 @@ final class TesterEndpoint
             throw new \InvalidArgumentException('seconds cannot be negative');
         }
 
-        return $maximum > 0.0 ? min($parsed, $maximum) : $parsed;
+        // Zero means unlimited, so it must not lift a server-side limit.
+        return $maximum > 0.0 && ($parsed === 0.0 || $parsed > $maximum) ? $maximum : $parsed;
     }
 
     private function optionalInt(mixed $value): ?int

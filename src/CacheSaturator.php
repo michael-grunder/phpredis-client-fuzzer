@@ -6,6 +6,9 @@ namespace Mgrunder\RedisClientTester;
 
 use Mgrunder\RedisClientTester\Commands\Command;
 use Mgrunder\RedisClientTester\Commands\FuzzConfig;
+use Mgrunder\RedisClientTester\Hooks\HookExecutionFailed;
+use Mgrunder\RedisClientTester\Hooks\InvocationHook;
+use Mgrunder\RedisClientTester\Hooks\InvocationRejected;
 use Relay\Cluster;
 use Relay\Relay;
 
@@ -24,6 +27,9 @@ use Relay\Relay;
  * commands around an optional whole-value read, so Relay's length-only,
  * member-existence, partial-hash and partial-range entries are created,
  * upgraded to whole values, and answered from the cache.
+ *
+ * Invocation hooks see every saturation call. A rejected call drops its read
+ * from the reported outcomes, and a failing hook aborts the run.
  */
 final class CacheSaturator
 {
@@ -67,6 +73,7 @@ final class CacheSaturator
         private readonly FuzzConfig $configuration,
         ClientInvoker $clientInvoker,
         ?\Closure $memoryUsage = null,
+        ?InvocationHook $invocationHook = null,
     ) {
         $this->memoryUsage = $memoryUsage ?? self::relayMemoryUsage(...);
         $names = self::FAST_COMMANDS;
@@ -78,8 +85,11 @@ final class CacheSaturator
             array_push($names, ...$probes);
         }
         foreach (array_unique($names) as $name) {
-            $command = Command::object($name);
+            // Cloned so this run's invoker and hooks do not outlive it in the
+            // process-wide command cache.
+            $command = clone Command::object($name);
             $command->setClientInvoker($clientInvoker);
+            $command->setInvocationHook($invocationHook);
             $this->commands[$name] = $command;
         }
     }
@@ -161,7 +171,7 @@ final class CacheSaturator
                 $context = 'saturate:'
                     . ($mode === SaturationMode::Seeded ? 'seeded:' : '')
                     . $command->name();
-                $stepOutcomes = [$this->record(
+                $stepOutcomes = array_filter([$this->record(
                     $client,
                     $clientIndex,
                     $sequence,
@@ -174,12 +184,12 @@ final class CacheSaturator
 
                         return $this->readReply($command, $client, $arguments, $exception);
                     },
-                )];
+                )]);
             }
 
             foreach ($stepOutcomes as $outcome) {
                 $outcomes[] = $outcome;
-                $caughtDiagnostic ??= $this->matchingDiagnostic($outcome, $catchPattern);
+                $caughtDiagnostic ??= $outcome->matchingDiagnostic($catchPattern);
             }
             if ($caughtDiagnostic !== null) {
                 break;
@@ -245,6 +255,8 @@ final class CacheSaturator
                     $exception = null;
                     try {
                         $this->commands['setbit']->exec($client, $key, $offset, true);
+                    } catch (HookExecutionFailed | InvocationRejected $control) {
+                        throw $control;
                     } catch (\Throwable $throwable) {
                         $exception = $throwable;
                     }
@@ -257,9 +269,12 @@ final class CacheSaturator
                     );
                 },
             );
+            if ($outcome === null) {
+                continue;
+            }
             $outcomes[] = $outcome;
 
-            $caughtDiagnostic = $this->matchingDiagnostic($outcome, $catchPattern);
+            $caughtDiagnostic = $outcome->matchingDiagnostic($catchPattern);
             if ($caughtDiagnostic !== null) {
                 break;
             }
@@ -304,7 +319,7 @@ final class CacheSaturator
         }
         $outcomes[] = $this->probe($client, $clientIndex, $sequence, $operation, $key, false);
 
-        return $outcomes;
+        return array_values(array_filter($outcomes));
     }
 
     /** @param array{type: string, read: string, write: string} $operation */
@@ -315,7 +330,7 @@ final class CacheSaturator
         array $operation,
         string $key,
         bool $seed,
-    ): InvocationOutcome {
+    ): ?InvocationOutcome {
         $probes = self::PROBES[$operation['type']];
         $command = $this->commands[$probes[rand(0, count($probes) - 1)]];
         $arguments = $this->probeArguments($client, $command->name(), $operation['type'], $key);
@@ -379,6 +394,8 @@ final class CacheSaturator
                 $client,
                 ...$this->seedArguments($client, $operation['type'], $key),
             );
+        } catch (HookExecutionFailed | InvocationRejected $control) {
+            throw $control;
         } catch (\Throwable $throwable) {
             return $throwable;
         }
@@ -400,6 +417,8 @@ final class CacheSaturator
             $reply = $command->exec($client, ...$arguments);
 
             return [ValueSummary::type($reply), ValueSummary::summarize($reply), $exception];
+        } catch (HookExecutionFailed | InvocationRejected $control) {
+            throw $control;
         } catch (\Throwable $throwable) {
             return [null, null, $exception ?? $throwable];
         }
@@ -409,7 +428,8 @@ final class CacheSaturator
      * Run one instrumented saturation invocation. The closure owns the calls
      * and returns the read's reply summary plus the first failure it saw, so
      * warnings, Redis errors, and client mode transitions are captured the same
-     * way for every saturation mode.
+     * way for every saturation mode. Null means an invocation hook rejected
+     * one of the calls.
      *
      * @param \Closure(): array{?string, ?array<string, mixed>, ?\Throwable} $invocation
      */
@@ -420,7 +440,7 @@ final class CacheSaturator
         string $context,
         string $variant,
         \Closure $invocation,
-    ): InvocationOutcome {
+    ): ?InvocationOutcome {
         Command::setCapturedWarningCommand($context);
         Command::beginInvocation();
         $warningsBefore = Command::capturedWarnings();
@@ -435,6 +455,8 @@ final class CacheSaturator
         $warnings = [];
         try {
             [$replyType, $replySummary, $invocationException] = $invocation();
+        } catch (InvocationRejected) {
+            return null;
         } finally {
             if ($invocationException !== null) {
                 $exceptionDetails = [
@@ -445,7 +467,7 @@ final class CacheSaturator
             }
             $duration = (hrtime(true) - $started) / 1e9;
             $redisErrors = Command::finishInvocationRedisErrors();
-            $warnings = $this->warningDifference(
+            $warnings = WarningCollector::difference(
                 $warningsBefore,
                 Command::capturedWarnings(),
             );
@@ -556,50 +578,6 @@ final class CacheSaturator
         }
 
         return $arguments;
-    }
-
-    private function matchingDiagnostic(InvocationOutcome $outcome, ?string $pattern): ?string
-    {
-        if ($pattern === null) {
-            return null;
-        }
-        if ($outcome->exception !== null) {
-            $exception = $outcome->exception['class'] . ': ' . $outcome->exception['message'];
-            if (stripos($exception, $pattern) !== false) {
-                return $exception;
-            }
-        }
-        foreach ($outcome->redisErrors as $error) {
-            $diagnostic = 'Redis error: ' . $error;
-            if (stripos($diagnostic, $pattern) !== false) {
-                return $diagnostic;
-            }
-        }
-        foreach (array_keys($outcome->warnings) as $warning) {
-            if (stripos($warning, $pattern) !== false) {
-                return $warning;
-            }
-        }
-
-        return null;
-    }
-
-    /**
-     * @param array<string, int> $before
-     * @param array<string, int> $after
-     * @return array<string, int>
-     */
-    private function warningDifference(array $before, array $after): array
-    {
-        $difference = [];
-        foreach ($after as $warning => $count) {
-            $added = $count - ($before[$warning] ?? 0);
-            if ($added > 0) {
-                $difference[$warning] = $added;
-            }
-        }
-
-        return $difference;
     }
 
     private function clientMode(Relay|Cluster $client): ?int

@@ -22,13 +22,14 @@ class hsetex extends Command implements FuzzInterface, FuzzRawInterface {
 
     /** @return array<string, mixed> */
     private function fields(Redis|RedisCluster|Relay|Cluster $client,
-                            FuzzConfig $config): array
+                            FuzzConfig $config, bool $raw): array
     {
         $fields = [];
         $count = rand(1, $config->getMembers());
         for ($i = 0; $i < $count; $i++) {
             $fields[$config->getRandomMember($this->type())]
-                = $config->getRandomValue($client, $this->type());
+                = $raw ? $config->getRandomValueString()
+                    : $config->getRandomValue($client, $this->type());
         }
 
         return $fields;
@@ -105,7 +106,7 @@ class hsetex extends Command implements FuzzInterface, FuzzRawInterface {
         return $this->exec(
             $client,
             $config->getRandomKey($this->type()),
-            $this->fields($client, $config),
+            $this->fields($client, $config, false),
             ...$this->expiryArgument($client, $config),
         );
     }
@@ -113,7 +114,7 @@ class hsetex extends Command implements FuzzInterface, FuzzRawInterface {
     public function fuzzRaw(Redis|RedisCluster|Relay|Cluster $client,
                             FuzzConfig $config): mixed
     {
-        $fields = $this->fields($client, $config);
+        $fields = $this->fields($client, $config, true);
         $args = [
             $config->getRandomKey($this->type()),
             ...$this->rawOptionArguments($config),

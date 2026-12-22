@@ -28,7 +28,7 @@ class lpos extends Command implements FuzzInterface, FuzzRawInterface {
     {
         $args = [
             $config->getRandomKey($this->type()),
-            $config->getRandomValue($client, $this->type()),
+            $config->getRandomValueString(),
         ];
 
         $rng = rand();

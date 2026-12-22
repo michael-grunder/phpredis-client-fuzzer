@@ -4,6 +4,11 @@ declare(strict_types=1);
 
 namespace Mgrunder\RedisClientTester\Tests\Unit;
 
+use Mgrunder\RedisClientTester\Hooks\PendingInvocation;
+use Mgrunder\RedisClientTester\Hooks\InvocationHook;
+use Mgrunder\RedisClientTester\Hooks\HookRegistry;
+use Mgrunder\RedisClientTester\Hooks\HookExecutionFailed;
+use Mgrunder\RedisClientTester\Hooks\HookDecision;
 use Mgrunder\RedisClientTester\CacheSaturator;
 use Mgrunder\RedisClientTester\ClientInvoker;
 use Mgrunder\RedisClientTester\Commands\Command;
@@ -17,6 +22,46 @@ use Relay\Relay;
 
 final class CacheSaturatorTest extends TestCase
 {
+    public function testInvocationHooksGuardSaturationCalls(): void
+    {
+        $hooks = new HookRegistry();
+        $hooks->add('no-set', new class implements InvocationHook {
+            public function beforeInvocation(PendingInvocation $invocation): HookDecision
+            {
+                return $invocation->method === 'set'
+                    ? HookDecision::reject('no writes')
+                    : HookDecision::allow();
+            }
+        });
+        $invoker = new RecordingSaturationInvoker();
+        $saturator = new CacheSaturator((new FuzzConfig())->setKeys(1), $invoker, invocationHook: $hooks);
+
+        $batch = $saturator->run(new Relay(), 0, 1, null, null, null, mode: SaturationMode::Seeded);
+
+        $methods = array_column($invoker->calls, 0);
+        self::assertNotContains('set', $methods);
+        self::assertContains('sadd', $methods);
+        self::assertCount(4, $batch['outcomes']);
+        self::assertSame(1, $hooks->rejections()['no-set']['count']);
+    }
+
+    public function testAFailingHookAbortsSaturation(): void
+    {
+        $hooks = new HookRegistry();
+        $hooks->add('broken', new class implements InvocationHook {
+            public function beforeInvocation(PendingInvocation $invocation): HookDecision
+            {
+                throw new \RuntimeException('hook defect');
+            }
+        });
+        $saturator = new CacheSaturator(
+            (new FuzzConfig())->setKeys(1), new RecordingSaturationInvoker(), invocationHook: $hooks,
+        );
+
+        $this->expectException(HookExecutionFailed::class);
+        $saturator->run(new Relay(), 0, 1, 1, null, null);
+    }
+
     protected function setUp(): void
     {
         Command::resetCapturedWarnings();

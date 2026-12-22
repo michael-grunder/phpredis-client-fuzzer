@@ -27,7 +27,7 @@ class ltrim extends Command implements FuzzInterface, FuzzRawInterface {
     public function fuzzGeneric(Redis|RedisCluster|Relay|Cluster $client,
                                 FuzzConfig $config, string $fn): mixed
     {
-        return $this->exec($client,
+        return $this->$fn($client,
             $config->getRandomKey($this->type()),
             ...$this->randomRange($config->getMembers())
         );

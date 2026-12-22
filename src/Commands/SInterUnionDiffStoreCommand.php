@@ -17,7 +17,7 @@ class SInterUnionDiffStoreCommand extends Command implements FuzzInterface,
     }
 
     public function flags(): int {
-        return self::WRITE;
+        return self::WRITE | self::INVALIDATING;
     }
 
     public function fuzzGeneric(Redis|RedisCluster|Relay|Cluster $client,

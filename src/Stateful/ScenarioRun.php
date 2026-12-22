@@ -10,6 +10,7 @@ use Mgrunder\RedisClientTester\StrictClientInvoker;
 use Mgrunder\RedisClientTester\Values\ValueCode;
 use Mgrunder\RedisClientTester\Commands\Command;
 use Mgrunder\RedisClientTester\ValueSummary;
+use Mgrunder\RedisClientTester\WarningCollector;
 use Redis;
 use RedisCluster;
 use Relay\Cluster;
@@ -169,7 +170,7 @@ final class ScenarioRun
             returned: $returned,
             reply: $reply,
             redisErrors: $redisErrors,
-            warnings: $this->warningDifference($warningsBefore, Command::capturedWarnings()),
+            warnings: WarningCollector::difference($warningsBefore, Command::capturedWarnings()),
             exception: $exception,
             durationSeconds: (hrtime(true) - $started) / 1e9,
             modeBefore: $modeBefore,
@@ -322,23 +323,5 @@ final class ScenarioRun
         if (!$passed) {
             throw new \RuntimeException('Postcondition failed: ' . $name);
         }
-    }
-
-    /**
-     * @param array<string, int> $before
-     * @param array<string, int> $after
-     * @return array<string, int>
-     */
-    private function warningDifference(array $before, array $after): array
-    {
-        $difference = [];
-        foreach ($after as $warning => $count) {
-            $added = $count - ($before[$warning] ?? 0);
-            if ($added > 0) {
-                $difference[$warning] = $added;
-            }
-        }
-
-        return $difference;
     }
 }

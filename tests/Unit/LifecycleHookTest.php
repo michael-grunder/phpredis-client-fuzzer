@@ -24,6 +24,29 @@ use PHPUnit\Framework\TestCase;
 
 final class LifecycleHookTest extends TestCase
 {
+    public function testEveryClientIsReleasedWhenAPreDestructorHookFails(): void
+    {
+        $released = [];
+        $hooks = new HookRegistry();
+        $hooks->onPreDestructor('fails-first', static function (ClientEvent $event) use (&$released): void {
+            $released[] = $event->clientIndex;
+            if ($event->clientIndex === 0) {
+                throw new \RuntimeException('release defect');
+            }
+        });
+
+        try {
+            (new Tester($hooks))->run(
+                [new \Redis(), new \Redis()],
+                new RunConfiguration(maxSteps: 1, seed: 42, commands: ['isconnected'], includeLocal: true),
+            );
+            self::fail('The hook failure must still be thrown');
+        } catch (HookExecutionFailed $failure) {
+            self::assertStringContainsString('fails-first', $failure->getMessage());
+        }
+        self::assertSame([0, 1], $released);
+    }
+
     protected function tearDown(): void
     {
         Command::setLifecycleHooks(null);

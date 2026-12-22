@@ -3253,7 +3253,8 @@ $configuration = new RunConfiguration(
 
 Run reports retain these groups in `configuration.commandGroups`. HTTP endpoint
 groups are server-controlled and remain in force when a request supplies a
-`commands` filter.
+`commands` filter. A requested filter is ANDed with the server's own `commands`,
+so it can only narrow the selection, and `seconds=0` keeps the server's limit.
 
 Supported flags are `read`, `write`, `delete`, `flush`, `blocking`, `cached`,
 `invalidating`, `expire`, `raw`, `select`, `admin`, `scan`, `local`, `crash`,
@@ -3519,6 +3520,9 @@ bin/tester --client=relay --steps=100000 \
 The result includes `saturation_events`, `saturation_reads`, and detailed
 `saturation_outcomes`. Saturation calls also pass through the standard warning,
 Redis-error, exception, catch-pattern, and reproduction-script machinery.
+Invocation hooks and guards apply to them too: a read is left out of
+`saturation_outcomes` when a hook rejects it or the write that seeds it, and a
+hook that throws aborts the run.
 
 ## Development
 

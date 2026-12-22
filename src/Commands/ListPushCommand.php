@@ -57,7 +57,7 @@ abstract class ListPushCommand extends Command implements ProxyInterface,
                             FuzzConfig $config): mixed
     {
         $key = $config->getRandomKey($this->type());
-        $elements = $config->getRandomValues($client, $this->type());
+        $elements = $config->getRandomValueStrings();
 
         return $this->execRaw($client, $key, ...$elements);
     }

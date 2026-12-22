@@ -66,6 +66,26 @@ final class WarningCollector
         return $this->warnings;
     }
 
+    /**
+     * Occurrences added between two warnings() snapshots.
+     *
+     * @param array<string, int> $before
+     * @param array<string, int> $after
+     * @return array<string, int>
+     */
+    public static function difference(array $before, array $after): array
+    {
+        $difference = [];
+        foreach ($after as $warning => $count) {
+            $added = $count - ($before[$warning] ?? 0);
+            if ($added > 0) {
+                $difference[$warning] = $added;
+            }
+        }
+
+        return $difference;
+    }
+
     /** @return array<string, array<string, int>> */
     public function warningsByContext(): array
     {

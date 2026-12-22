@@ -103,6 +103,6 @@ class hset extends Command implements ProxyInterface, FuzzInterface,
             $args[] = $config->getRandomString();
         }
 
-        return $this->exec($client, ...$args);
+        return $this->execRaw($client, ...$args);
     }
 }

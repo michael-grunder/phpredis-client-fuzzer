@@ -13,6 +13,20 @@ use PHPUnit\Framework\TestCase;
 
 final class RegistryTest extends TestCase
 {
+    public function testMutatingCommandsAreNotSelectedAsReads(): void
+    {
+        $registry = new Registry();
+        foreach (['sadd', 'srem', 'hdel'] as $name) {
+            $flags = $registry->get($name)?->flags() ?? 0;
+            self::assertSame(Command::WRITE, $flags & (Command::READ | Command::WRITE), $name);
+        }
+        foreach (['copy', 'geoadd', 'georadius', 'geosearchstore', 'getex', 'persist', 'pfadd', 'pfmerge',
+            'sdiffstore', 'setnx', 'sinterstore', 'sunionstore'] as $name) {
+            $flags = $registry->get($name)?->flags() ?? 0;
+            self::assertSame(Command::INVALIDATING, $flags & Command::INVALIDATING, $name);
+        }
+    }
+
     public function testCommonCommandsIncludeEverydayOperationsAndExcludeSpecializedOnes(): void
     {
         $registry = (new CommandFilter())->apply(new Registry(), new RunConfiguration(

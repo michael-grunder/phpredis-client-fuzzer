@@ -35,6 +35,28 @@ final readonly class InvocationOutcome implements \JsonSerializable
     ) {
     }
 
+    /** The first exception, Redis error or warning containing $search, ignoring case. */
+    public function matchingDiagnostic(?string $search): ?string
+    {
+        if ($search === null) {
+            return null;
+        }
+        $diagnostics = $this->exception === null
+            ? []
+            : [$this->exception['class'] . ': ' . $this->exception['message']];
+        foreach ($this->redisErrors as $error) {
+            $diagnostics[] = 'Redis error: ' . $error;
+        }
+        array_push($diagnostics, ...array_keys($this->warnings));
+        foreach ($diagnostics as $diagnostic) {
+            if (stripos($diagnostic, $search) !== false) {
+                return $diagnostic;
+            }
+        }
+
+        return null;
+    }
+
     /** @return array<string, mixed> */
     public function jsonSerialize(): array
     {

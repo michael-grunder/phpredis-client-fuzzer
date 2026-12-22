@@ -8,9 +8,6 @@ class Registry implements \Countable, \IteratorAggregate {
     /** @var array<string, Command> */
     private array $commands = [];
 
-    /** @var array<string, array<Command>> */
-    private array $by_type = [];
-
     private const PATH = __DIR__ . '/Command/';
 
     public function __construct() {
@@ -28,7 +25,6 @@ class Registry implements \Countable, \IteratorAggregate {
             }
 
             $this->commands[$cmd->name()] = $cmd;
-            $this->by_type[$cmd->type()][$cmd->name()] = $cmd;
         }
     }
 
@@ -40,22 +36,6 @@ class Registry implements \Countable, \IteratorAggregate {
     /** @return array<string, Command> */
     public function commands(): array {
         return $this->commands;
-    }
-
-    public function randomCommand(?int $flags = null, ?string $type = null): Command {
-        $source = $type && $type != Command::ANY ? ($this->by_type[$type] ?? []) : $this->commands;
-
-        if ($source === []) {
-            throw new \UnderflowException('No command matches the requested type');
-        }
-
-        do {
-            $name = array_rand($source);
-            $pick = $source[$name];
-
-            if ($flags === NULL || ($pick->flags() & $flags) === $flags)
-                return $pick;
-        } while (true);
     }
 
     public function get(string $name): ?Command {
@@ -73,9 +53,6 @@ class Registry implements \Countable, \IteratorAggregate {
 
     public function filter(callable $cb): self {
         $this->commands = array_filter($this->commands, $cb);
-        foreach ($this->by_type as $type => $commands) {
-            $this->by_type[$type] = array_filter($commands, $cb);
-        }
 
         return $this;
     }

@@ -21,7 +21,7 @@ final class ForkPool
 
     private const READ_CHUNK = 65536;
 
-    private const SELECT_TIMEOUT_SECONDS = 1;
+    private const POLL_MICROSECONDS = 10_000;
 
     /** @var array<int, array{pid: int, stream: resource}> */
     private array $children = [];
@@ -62,6 +62,13 @@ final class ForkPool
         $this->installSignalHandlers();
 
         for ($index = 0; $index < $forks; $index++) {
+            if ($this->stopSignals > 0) {
+                // Children forked now would never have been sent the signal.
+                $this->report(sprintf('interrupted before starting child %d', $index + 1));
+                $status = ExitCode::FAILURE;
+                break;
+            }
+
             $pair = @stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
             if ($pair === false) {
                 $this->report(sprintf('could not create a result socket for child %d', $index + 1));
@@ -70,8 +77,12 @@ final class ForkPool
             }
             [$read, $write] = $pair;
 
+            // Hold stop signals until the parent has recorded the pid and the
+            // child has dropped the parent's handlers.
+            $this->blockStopSignals(true);
             $pid = pcntl_fork();
             if ($pid === -1) {
+                $this->blockStopSignals(false);
                 fclose($read);
                 fclose($write);
                 $this->report(sprintf('pcntl_fork() failed before starting child %d', $index + 1));
@@ -85,6 +96,7 @@ final class ForkPool
 
             fclose($write);
             $this->children[$index] = ['pid' => $pid, 'stream' => $read];
+            $this->blockStopSignals(false);
         }
 
         $this->collect();
@@ -103,6 +115,7 @@ final class ForkPool
     private function child(int $index, $read, $write, callable $work)
     {
         $this->restoreSignalHandlers();
+        $this->blockStopSignals(false);
 
         // Close the parent's end of this child's socket and the ends of every
         // sibling forked before it, so the only descriptors the child keeps
@@ -127,6 +140,9 @@ final class ForkPool
     /**
      * Reads every child's result, writing each one out whole when its socket
      * closes so that concurrent results stay separate documents.
+     *
+     * Polls instead of using stream_select(), which cannot watch descriptors
+     * at or above FD_SETSIZE (1024) and so hung runs near MAX_FORKS.
      */
     private function collect(): void
     {
@@ -137,36 +153,28 @@ final class ForkPool
         $buffers = [];
 
         foreach ($this->children as $index => $child) {
+            stream_set_blocking($child['stream'], false);
             $open[$index] = $child['stream'];
             $buffers[$index] = '';
         }
 
         while ($open !== []) {
-            $read = array_values($open);
-            $write = null;
-            $except = null;
-            $ready = @stream_select($read, $write, $except, self::SELECT_TIMEOUT_SECONDS);
-            if ($ready === false || $ready === 0) {
-                // A signal interrupted the wait, or nothing arrived in time.
-                continue;
+            $progress = false;
+            foreach ($open as $index => $stream) {
+                $chunk = fread($stream, self::READ_CHUNK);
+                if ($chunk !== false && $chunk !== '') {
+                    $buffers[$index] .= $chunk;
+                    $progress = true;
+                } elseif (feof($stream)) {
+                    fclose($stream);
+                    fwrite($this->output, $buffers[$index]);
+                    unset($open[$index], $buffers[$index]);
+                    $progress = true;
+                }
             }
 
-            foreach ($read as $stream) {
-                $index = array_search($stream, $open, true);
-                if (!is_int($index)) {
-                    continue;
-                }
-
-                $chunk = fread($stream, self::READ_CHUNK);
-                if ($chunk === false || $chunk === '') {
-                    fclose($stream);
-                    unset($open[$index]);
-                    fwrite($this->output, $buffers[$index]);
-                    unset($buffers[$index]);
-                    continue;
-                }
-
-                $buffers[$index] .= $chunk;
+            if (!$progress) {
+                usleep(self::POLL_MICROSECONDS);
             }
         }
     }
@@ -245,8 +253,8 @@ final class ForkPool
     }
 
     /**
-     * Handlers are installed before the first fork so an interrupt can never
-     * land in the window between forking a child and recording its pid.
+     * Handlers are installed before the first fork; run() blocks the signals
+     * around each fork so none lands before that child's pid is recorded.
      */
     private function installSignalHandlers(): void
     {
@@ -283,6 +291,13 @@ final class ForkPool
 
         foreach ($this->stopSignalNumbers() as $signal) {
             pcntl_signal($signal, SIG_DFL);
+        }
+    }
+
+    private function blockStopSignals(bool $block): void
+    {
+        if ($this->canHandleSignals() && function_exists('pcntl_sigprocmask')) {
+            pcntl_sigprocmask($block ? SIG_BLOCK : SIG_UNBLOCK, $this->stopSignalNumbers());
         }
     }
 

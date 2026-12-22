@@ -22,7 +22,7 @@ class pfadd extends Command implements ProxyInterface, FuzzInterface,
     }
 
     public function flags(): int {
-        return self::WRITE;
+        return self::WRITE | self::INVALIDATING;
     }
 
     public function proxy(Redis|Relay $server, Redis|Relay $client,

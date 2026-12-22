@@ -9,7 +9,7 @@ use RedisCluster;
 
 abstract class SAddRemCommand extends KeyMemsCommand {
     public function flags(): int {
-        return self::READ | self::INVALIDATING;
+        return self::WRITE | self::INVALIDATING;
     }
 
     public function type(): string {

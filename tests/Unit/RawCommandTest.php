@@ -4,6 +4,10 @@ declare(strict_types=1);
 
 namespace Mgrunder\RedisClientTester\Tests\Unit;
 
+use Mgrunder\RedisClientTester\Commands\Registry;
+use Mgrunder\RedisClientTester\Commands\FuzzRawInterface;
+use Mgrunder\RedisClientTester\Commands\FuzzConfig;
+use Mgrunder\RedisClientTester\ClientInvoker;
 use Mgrunder\RedisClientTester\RunConfiguration;
 use Mgrunder\RedisClientTester\Tester;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -55,6 +59,69 @@ trait RecordsUnknownCommand
 
 final class RawCommandTest extends TestCase
 {
+    /** Every raw generator must emit scalars through rawCommand(). */
+    public function testRawSurfacesNeverFallBackToTheClientMethod(): void
+    {
+        $invoker = new class implements ClientInvoker {
+            /** @var list<array{string, list<mixed>}> */
+            private array $calls = [];
+
+            /** @return list<array{string, list<mixed>}> */
+            public function takeCalls(): array
+            {
+                $calls = $this->calls;
+                $this->calls = [];
+
+                return $calls;
+            }
+
+            public function invoke(
+                \Redis|\RedisCluster|\Relay\Relay|\Relay\Cluster $client,
+                string $method,
+                array $arguments,
+            ): mixed {
+                $this->calls[] = [$method, $arguments];
+
+                return match ($method) {
+                    'getMode' => \Redis::ATOMIC,
+                    'getLastError' => null,
+                    default => false,
+                };
+            }
+        };
+        // A serializer makes the value generator produce arrays and objects.
+        $client = new \Redis();
+        $client->setOption(\Redis::OPT_SERIALIZER, \Redis::SERIALIZER_PHP);
+        mt_srand(42);
+
+        foreach (new Registry() as $name => $command) {
+            if (!$command instanceof FuzzRawInterface) {
+                continue;
+            }
+            $command->setClientInvoker($invoker);
+            for ($i = 0; $i < 25; $i++) {
+                $config = (new FuzzConfig())->setMembers(4);
+                $config->beginCommand($command, true);
+                $command->fuzzRaw($client, $config);
+
+                $calls = $invoker->takeCalls();
+                $methods = array_map(strtolower(...), array_column($calls, 0));
+                self::assertContains('rawcommand', $methods, "{$name} never used rawCommand()");
+                foreach ($calls as [$method, $arguments]) {
+                    if ($name !== 'rawcommand') {
+                        self::assertNotSame($name, strtolower($method), "{$name} raw call used the client method");
+                    }
+                    if (strtolower($method) === 'rawcommand') {
+                        foreach ($arguments as $argument) {
+                            // rawCommand() sends null as an empty string.
+                            self::assertTrue($argument === null || is_scalar($argument), "{$name}: " . get_debug_type($argument));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     /** @return iterable<string, array{class-string}> */
     public static function clients(): iterable
     {

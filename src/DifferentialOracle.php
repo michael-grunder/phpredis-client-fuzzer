@@ -246,7 +246,7 @@ final class DifferentialOracle
             $returned,
             $reply,
             $redisErrors,
-            $this->warningDifference($warningsBefore, Command::capturedWarnings()),
+            WarningCollector::difference($warningsBefore, Command::capturedWarnings()),
             $exception,
             (hrtime(true) - $started) / 1e9,
         );
@@ -258,24 +258,6 @@ final class DifferentialOracle
             $this->diagnostic($client, 'clearLastError', [], $phase);
         } catch (\Throwable) {
         }
-    }
-
-    /**
-     * @param array<string, int> $before
-     * @param array<string, int> $after
-     * @return array<string, int>
-     */
-    private function warningDifference(array $before, array $after): array
-    {
-        $difference = [];
-        foreach ($after as $warning => $count) {
-            $added = $count - ($before[$warning] ?? 0);
-            if ($added > 0) {
-                $difference[$warning] = $added;
-            }
-        }
-
-        return $difference;
     }
 
     private function context(Redis|RedisCluster|Relay|Cluster|null $client = null): string

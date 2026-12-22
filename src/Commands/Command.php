@@ -602,7 +602,7 @@ abstract class Command implements HasWeight {
                     false,
                     null,
                     array_slice(self::$invocationRedisErrors, $errorOffset),
-                    $this->warningDifference($warningsBefore, self::capturedWarnings()),
+                    WarningCollector::difference($warningsBefore, self::capturedWarnings()),
                     $throwable,
                     (hrtime(true) - $started) / 1e9,
                 );
@@ -631,7 +631,7 @@ abstract class Command implements HasWeight {
                 true,
                 $result,
                 array_slice(self::$invocationRedisErrors, $errorOffset),
-                $this->warningDifference($warningsBefore, self::capturedWarnings()),
+                WarningCollector::difference($warningsBefore, self::capturedWarnings()),
                 null,
                 (hrtime(true) - $started) / 1e9,
             );
@@ -676,23 +676,6 @@ abstract class Command implements HasWeight {
                 }
             } : null,
         );
-    }
-
-    /**
-     * @param array<string, int> $before
-     * @param array<string, int> $after
-     * @return array<string, int>
-     */
-    private function warningDifference(array $before, array $after): array {
-        $difference = [];
-        foreach ($after as $warning => $count) {
-            $added = $count - ($before[$warning] ?? 0);
-            if ($added > 0) {
-                $difference[$warning] = $added;
-            }
-        }
-
-        return $difference;
     }
 
     protected function isCluster(Redis|RedisCluster|Relay|Cluster $client): bool {

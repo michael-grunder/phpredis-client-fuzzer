@@ -8,6 +8,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- A `--seed` from an earlier version now generates a different workload,
+  because of the generator fixes below.
+
+- `SADD`, `SREM` and `HDEL` are flagged `write` instead of `read`, so `@read`
+  no longer selects them and `--key-read-group` treats them as writes. `COPY`,
+  `GEOADD`, `GEORADIUS`, `GEOSEARCHSTORE`, `GETEX`, `PERSIST`, `PFADD`,
+  `PFMERGE`, `SDIFFSTORE`, `SETNX`, `SINTERSTORE` and `SUNIONSTORE` are now
+  flagged `invalidating`.
+
+- `Tester::run()` commits a step only after hooks accept it, and shares one
+  definition of command eligibility and one `--catch` matcher with saturation.
+
 - `bin/sapi client` retains isolated requests that log no workload calls
   and continues. Three consecutive empty requests on one port stop the
   client. Empty requests count as failures in finite runs.
@@ -22,6 +34,30 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   selection and any gdb backtraces, so new captures show up without `r`.
 
 ### Fixed
+
+- `--raw` runs of `GETRANGE`, `LRANGE`, `LTRIM` and `HSET` called the client
+  method instead of `rawCommand()`. Raw list pushes, `HMSET`, `HSETEX`,
+  `HIMPORT`, `LPOS`, `SETEX` and `PSETEX` now send byte strings instead of PHP
+  arrays and objects, and raw `BITPOS` sends a valid bit.
+
+- Negative rank ranges for `ZRANGE`, `ZREVRANGE`, `ZREMRANGEBYRANK` and `BITPOS`
+  were always inverted and selected at most one element. `HINCRBY`,
+  `HINCRBYFLOAT` and `HSTRLEN` now use the typed `ifield:`/`ffield:` members
+  instead of `hash:N:`. Random key patterns keep their leading `*`.
+
+- Cache saturation bypassed invocation hooks and guards, and recorded a failing
+  lifecycle hook as a client exception instead of aborting the run.
+
+- HTTP requests could replace the server's `commands` filter and lift its time
+  limit with `seconds=0`. Requests can now only narrow both.
+
+- `--forks` runs near the 1,024 limit hung forever once descriptors passed
+  `FD_SETSIZE`. A stop signal received while forking now stops further forks
+  and always reaches the children already started.
+
+- A failure while starting a run no longer leaves the script logger open for
+  the next run in the same process, a Relay stats failure no longer hides the
+  original error, and every client gets `preDestructor` even if one hook fails.
 
 - The SAPI interruption test now waits for a partial response from any
   concurrent request, since workers can start them in any order.
@@ -48,6 +84,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Differential and compatibility message comparison also normalizes the method
   name case and arginfo parameter names in engine `Argument #N ($name)` errors.
   Previously Relay-vs-PhpRedis runs diverged on identical `TypeError`s.
+
+### Removed
+
+- Unused internals: `Commands\Stats`, `Commands\Totals`,
+  `Registry::randomCommand()`, `Utilities::panicAbort()`,
+  `Utilities::bytesToSize()`, and `FuzzConfig::getHash()`,
+  `randomScoreRange()`, `randomLexRange()` and `randomLexArg()`.
 
 ### Added
 

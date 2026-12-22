@@ -17,7 +17,7 @@ class getex extends Command implements FuzzInterface, FuzzRawInterface {
     }
 
     public function flags(): int {
-        return self::WRITE | self::EXPIRE;
+        return self::WRITE | self::EXPIRE | self::INVALIDATING;
     }
 
     /**

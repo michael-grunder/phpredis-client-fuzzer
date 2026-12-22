@@ -6,11 +6,6 @@ namespace Mgrunder\RedisClientTester;
 
 final class Utilities
 {
-    public static function panicAbort(string $message): never
-    {
-        throw new \RuntimeException($message);
-    }
-
     public static function randomChance(float $chance): bool
     {
         if ($chance <= 0.0) {
@@ -18,19 +13,6 @@ final class Utilities
         }
 
         return mt_rand() / mt_getrandmax() < min(1.0, $chance);
-    }
-
-    public static function bytesToSize(int $bytes, int $precision = 2): string
-    {
-        if ($bytes === 0) {
-            return '0b';
-        }
-
-        $units = ['b', 'kb', 'mb', 'gb', 'tb', 'pb'];
-        $index = min((int) floor(log(abs($bytes), 1024)), count($units) - 1);
-        $size = $index > 0 ? $bytes / (1024 ** $index) : $bytes;
-
-        return sprintf("%.{$precision}f%s", $size, $units[$index]);
     }
 
     public static function toSerializerIdent(int $value): string

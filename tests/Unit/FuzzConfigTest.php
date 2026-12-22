@@ -12,6 +12,49 @@ use PHPUnit\Framework\TestCase;
 
 final class FuzzConfigTest extends TestCase
 {
+    public function testRankRangesAreUsuallyOrderedFromEitherEnd(): void
+    {
+        mt_srand(42);
+        $config = (new FuzzConfig())->setMembers(20);
+        $negative = $ordered = $inverted = 0;
+        for ($i = 0; $i < 400; $i++) {
+            [$start, $end] = $config->randomRange();
+            self::assertSame($start < 0, $end < 0);
+            self::assertGreaterThanOrEqual(-20, min($start, $end));
+            self::assertLessThan(20, max($start, $end));
+            $start <= $end ? $ordered++ : $inverted++;
+            $negative += $start < 0 && $start < $end ? 1 : 0;
+        }
+
+        self::assertGreaterThan(100, $negative, 'negative ranges must select elements');
+        self::assertGreaterThan($inverted * 5, $ordered);
+        self::assertGreaterThan(0, $inverted);
+    }
+
+    public function testMemberQualifiersNameTypedFields(): void
+    {
+        mt_srand(42);
+        $members = [];
+        for ($i = 0; $i < 200; $i++) {
+            $members[] = (new FuzzConfig())->getRandomMember(Command::HASH, ['int']);
+        }
+
+        self::assertNotSame([], preg_grep('/^ifield:/', $members));
+        self::assertNotSame([], preg_grep('/^field:/', $members));
+        self::assertSame([], preg_grep('/^hash:/', $members));
+    }
+
+    public function testMappedKeysStayInsideTheConfiguredKeySpace(): void
+    {
+        $config = $this->clusterConfiguration();
+        for ($i = 0; $i < 200; $i++) {
+            self::assertMatchesRegularExpression(
+                '/^hash:\{[0-7]\}:[0-9]$/',
+                $config->toFuzzingKey(Command::HASH, "source:{$i}"),
+            );
+        }
+    }
+
     public function testGeneratedSequenceIsReproducibleWithMtSeed(): void
     {
         mt_srand(12345);
@@ -184,7 +227,6 @@ final class FuzzConfigTest extends TestCase
             $configuration->getRandomKey(Command::HASH),
             $configuration->getRandomMembers(Command::SET),
             $configuration->randomRange(),
-            $configuration->randomScoreRange(),
         ];
     }
 }

@@ -94,11 +94,9 @@ class himport extends Command implements FuzzInterface, FuzzRawInterface {
             }
 
             if ($operation === 1) {
-                $values = $config->getRandomValues(
-                    $client,
-                    $this->type(),
-                    count($fields),
-                );
+                $values = $raw
+                    ? array_map(static fn (): string => $config->getRandomValueString(), $fields)
+                    : $config->getRandomValues($client, $this->type(), count($fields));
                 $result = $this->set(
                     $client,
                     $hash,

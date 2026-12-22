@@ -51,7 +51,9 @@ final class WeightedIndexSampler
         $large = [];
 
         $this->probability = array_fill(0, $this->count, 0.0);
-        $this->alias = array_fill(0, $this->count, 0);
+        // Self-alias, so a draw of exactly 1.0 cannot select an unrelated
+        // (possibly zero-weight) first item.
+        $this->alias = range(0, $this->count - 1);
 
         foreach ($scaled as $i => $weight) {
             if ($weight < 1.0) {

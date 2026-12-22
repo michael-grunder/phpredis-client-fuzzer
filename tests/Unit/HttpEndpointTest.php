@@ -11,6 +11,40 @@ use PHPUnit\Framework\TestCase;
 
 final class HttpEndpointTest extends TestCase
 {
+    public function testRequestedCommandsOnlyNarrowTheServerFilter(): void
+    {
+        $endpoint = new TesterEndpoint(
+            static fn (): \Redis => new \Redis(),
+            new RunConfiguration(
+                maxSteps: 1, seed: 42, includeLocal: true, commands: ['isconnected', 'getmode'],
+            ),
+        );
+
+        $response = $endpoint->handle(['commands' => 'isconnected']);
+        self::assertTrue($response['ok']);
+        self::assertSame(['isconnected'], $response['result']['selected_commands'] ?? null);
+        self::assertSame(
+            ['ok' => false, 'error' => 'No commands remain after filtering'],
+            $endpoint->handle(['commands' => 'set']),
+        );
+    }
+
+    public function testZeroSecondsDoesNotLiftTheServerTimeLimit(): void
+    {
+        $endpoint = new TesterEndpoint(
+            static fn (): \Redis => new \Redis(),
+            new RunConfiguration(
+                maxSteps: 1, maxSeconds: 5.0, seed: 42, commands: ['isconnected'], includeLocal: true,
+            ),
+        );
+
+        $response = $endpoint->handle(['seconds' => '0']);
+        self::assertTrue($response['ok']);
+        $configuration = $response['result']['configuration'] ?? null;
+        self::assertIsArray($configuration);
+        self::assertSame(5.0, $configuration['maxSeconds']);
+    }
+
     public function testCommandGroupsRemainServerControlled(): void
     {
         $endpoint = new TesterEndpoint(

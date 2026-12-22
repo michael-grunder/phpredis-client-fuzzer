@@ -78,7 +78,7 @@ class hmset extends Command  implements ProxyInterface, FuzzInterface,
         $mems = rand(1, $config->getMembers());
         for ($i = 0; $i < $mems; $i++) {
             $args[] = $config->getRandomMember($this->type());
-            $args[] = $config->getRandomValue($client, $this->type());
+            $args[] = $config->getRandomValueString();
         }
 
         return $this->execRaw($client, ...$args);

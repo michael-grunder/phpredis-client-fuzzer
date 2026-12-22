@@ -45,7 +45,7 @@ class bitpos extends Command implements FuzzInterface, FuzzRawInterface {
     {
         $args = [
             $config->getRandomKey($this->type()),
-            rand(0, $config->getMaxLen()),
+            rand() & 1,
         ];
 
         $rng = rand();

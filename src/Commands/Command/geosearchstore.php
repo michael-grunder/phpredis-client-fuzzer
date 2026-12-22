@@ -6,6 +6,6 @@ use Mgrunder\RedisClientTester\Commands\GeoSearchCommand;
 
 class geosearchstore extends GeoSearchCommand {
     public function flags(): int {
-        return self::WRITE;
+        return self::WRITE | self::INVALIDATING;
     }
 }

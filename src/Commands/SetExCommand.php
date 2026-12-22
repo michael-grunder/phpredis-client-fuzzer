@@ -50,7 +50,9 @@ abstract class SetExCommand extends Command implements ProxyInterface,
             $client,
             $config->getRandomKey($this->type()),
             $this->getTimeout(rand(1, 60)),
-            $config->getRandomValue($client, $this->type())
+            $fn === 'execRaw'
+                ? $config->getRandomValueString()
+                : $config->getRandomValue($client, $this->type()),
         );
     }
 }

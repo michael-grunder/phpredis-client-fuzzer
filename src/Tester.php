@@ -115,7 +115,7 @@ final class Tester
             );
         }
         $cacheSaturator = $configuration->saturateChance > 0.0
-            ? new CacheSaturator($arguments, $clientInvoker)
+            ? new CacheSaturator($arguments, $clientInvoker, invocationHook: $this->hooks)
             : null;
 
         $started = hrtime(true);
@@ -147,30 +147,6 @@ final class Tester
             $clientIndexes[spl_object_id($runClient)] ??= $index;
         }
 
-        $scriptLogging = $configuration->scriptLog !== null;
-        if ($scriptLogging) {
-            ScriptLogger::init($configuration->scriptLog, [
-                'seed' => $seed,
-                'commands' => implode(',', $registry->names()),
-                'client-count' => count($clients),
-                'client-classes' => implode(',', array_map(static fn (object $client): string => $client::class, $clients)),
-                'php-version' => PHP_VERSION,
-                'phpredis-version' => phpversion('redis') ?: 'not-loaded',
-                'relay-version' => phpversion('relay') ?: 'not-loaded',
-                'invocation-mode' => $configuration->invocationMode->value,
-                'raw' => $configuration->raw,
-                'raw-chaos' => $configuration->rawChaos,
-                'max-value-bytes' => $configuration->maxValueBytes,
-                'deserialization-mutations' => $configuration->allowDeserializationMutations,
-                'deserialization-failure-chance' => $configuration->deserializationFailureChance,
-                'saturate-chance' => $configuration->saturateChance,
-                'saturate-steps' => $configuration->saturateSteps ?? 'keyspace',
-                'saturate-target' => $configuration->saturateTarget ?? 'disabled',
-                'saturate-mode' => $configuration->saturateMode->value,
-                'hooks' => implode(',', $this->hooks?->allIds() ?? []),
-            ], $clients, invocationMode: $configuration->invocationMode);
-        }
-
         Command::resetCapturedWarnings();
         Command::setDifferentialOracle($differentialOracle);
         Command::setLifecycleHooks($this->hooks);
@@ -179,177 +155,150 @@ final class Tester
         $caughtDiagnostic = null;
         $statefulOutcomes = [];
         $consecutiveHookRejections = 0;
+        /** @var array<string, list<Redis|RedisCluster|Relay|Cluster>> $eligible */
+        $eligible = [];
         $runFailure = null;
-        $relayStats?->sample();
+        $scriptLogging = false;
         try {
-            if ($scriptLogging) {
+            if ($configuration->scriptLog !== null) {
+                ScriptLogger::init($configuration->scriptLog, [
+                    'seed' => $seed,
+                    'commands' => implode(',', $registry->names()),
+                    'client-count' => count($clients),
+                    'client-classes' => implode(',', array_map(static fn (object $client): string => $client::class, $clients)),
+                    'php-version' => PHP_VERSION,
+                    'phpredis-version' => phpversion('redis') ?: 'not-loaded',
+                    'relay-version' => phpversion('relay') ?: 'not-loaded',
+                    'invocation-mode' => $configuration->invocationMode->value,
+                    'raw' => $configuration->raw,
+                    'raw-chaos' => $configuration->rawChaos,
+                    'max-value-bytes' => $configuration->maxValueBytes,
+                    'deserialization-mutations' => $configuration->allowDeserializationMutations,
+                    'deserialization-failure-chance' => $configuration->deserializationFailureChance,
+                    'saturate-chance' => $configuration->saturateChance,
+                    'saturate-steps' => $configuration->saturateSteps ?? 'keyspace',
+                    'saturate-target' => $configuration->saturateTarget ?? 'disabled',
+                    'saturate-mode' => $configuration->saturateMode->value,
+                    'hooks' => implode(',', $this->hooks?->allIds() ?? []),
+                ], $clients, invocationMode: $configuration->invocationMode);
+                $scriptLogging = true;
                 $this->hooks?->recordScriptSetup();
             }
+            $relayStats?->sample();
             $statefulOutcomes = (new StatefulScenarioRunner($clientInvoker, $this->peers))->run(
                 $executionClients,
                 $configuration->scenarios,
                 $seed,
             );
             while ($this->withinLimits($steps, $started, $configuration)) {
-                if ($configuration->deserializationFailureChance > 0.0
-                    && mt_rand() / (mt_getrandmax() + 1) < $configuration->deserializationFailureChance) {
+                if (Utilities::randomChance($configuration->deserializationFailureChance)) {
                     $failureClient = $executionClients[array_rand($executionClients)];
                     $statefulOutcomes[] = (new Stateful\DeserializationFailureScenario(
                         'deserialization-random', $clientInvoker,
                     ))->run($failureClient, mt_rand(), $clientIndexes[spl_object_id($failureClient)]);
                 }
                 $command = $selector->pick();
-                $eligible = $this->eligibleClients(
+                $name = $command->name();
+                $eligible[$name] ??= $this->eligibleClients(
                     $executionClients,
                     $command,
                     $configuration->raw,
                     $configuration->rawChaos,
                 );
-
-                $client = $eligible[array_rand($eligible)];
-                $operations = [];
-                if ($command instanceof FuzzInterface && method_exists($client, $command->name())) {
-                    $operations[] = 'fuzz';
-                }
-                if ($configuration->raw && $command instanceof FuzzRawInterface) {
-                    $operations[] = 'raw';
-                }
-                if ($configuration->rawChaos && !self::isLocal($command)) {
-                    $operations[] = 'raw-chaos';
-                }
-                if ($operations === []) {
-                    throw new \LogicException('An eligible command has no executable operation');
-                }
+                $client = $eligible[$name][array_rand($eligible[$name])];
+                $operations = self::operations(
+                    $client,
+                    $command,
+                    $configuration->raw,
+                    $configuration->rawChaos,
+                );
                 $operation = $operations[array_rand($operations)];
 
                 /* Decide how this command's generated keys map onto cluster
                    hash slots before it builds any arguments. */
-                $slotPolicy = $arguments->beginCommand($command, $operation !== 'fuzz');
-                if ($slotPolicy === SlotPolicy::CrossSlot) {
-                    $crossSlotSteps++;
-                }
+                $slotPolicy = $arguments->beginCommand($command, $operation !== 'normal');
 
-                $name = $command->name();
-                $results[$name] ??= ['count' => 0, 'replies' => [], 'exceptions' => []];
-                $results[$name]['count']++;
-                $steps++;
-
+                /* The step is only committed once hooks have let it through. */
+                $sequence = $steps + 1;
                 Command::setCapturedWarningCommand($name);
                 Command::beginInvocation();
                 $warningsBefore = Command::capturedWarnings();
                 $modeBefore = $this->clientMode($client);
                 $invocationStarted = hrtime(true);
-                $differentialOracle?->beginStep(
-                    $steps,
-                    $name,
-                    $operation === 'fuzz' ? 'normal' : $operation,
-                );
-                $replyType = null;
-                $replySummary = null;
-                $exceptionDetails = null;
-                $invocationRejected = false;
+                $differentialOracle?->beginStep($sequence, $name, $operation);
+                $reply = null;
+                $throwable = null;
+                $duration = 0.0;
                 $redisErrors = [];
-                $invocationWarnings = [];
                 try {
-                    if ($operation === 'raw' && $command instanceof FuzzRawInterface) {
-                        $reply = $command->fuzzRaw($client, $arguments);
-                    } elseif ($operation === 'raw-chaos') {
-                        $reply = $command->fuzzRawChaos($client, $arguments);
-                    } elseif ($command instanceof FuzzInterface) {
-                        $reply = $command->fuzz($client, $arguments);
-                    } else {
-                        throw new \LogicException('Selected operation is not implemented by the command');
-                    }
-                    $replyType = $this->replyType($reply);
-                    $replySummary = $this->summarizeReply($reply);
-                    $results[$name]['replies'][$replyType] = ($results[$name]['replies'][$replyType] ?? 0) + 1;
-                    if ($reply === false) {
-                        $falseReplyClients[$name][spl_object_id($client)] = true;
-                    }
+                    $reply = $this->invoke($command, $operation, $client, $arguments);
                 } catch (InvocationRejected) {
-                    $invocationRejected = true;
-                } catch (HookExecutionFailed $failure) {
-                    throw $failure;
-                } catch (\Throwable $throwable) {
-                    $exception = $throwable::class . ': ' . $throwable->getMessage();
-                    $results[$name]['exceptions'][$exception] = ($results[$name]['exceptions'][$exception] ?? 0) + 1;
-                    $exceptionDetails = [
-                        'class' => $throwable::class,
-                        'message' => $throwable->getMessage(),
-                        'code' => $throwable->getCode(),
-                    ];
-                    if ($this->matchesCatch($exception, $configuration->catchPattern)) {
-                        $caughtDiagnostic = $exception;
-                    }
-                } finally {
-                    $duration = (hrtime(true) - $invocationStarted) / 1e9;
-                    $redisErrors = Command::finishInvocationRedisErrors();
-                    $invocationWarnings = $this->warningDifference(
-                        $warningsBefore,
-                        Command::capturedWarnings(),
-                    );
-                    $clientIndex = $clientIndexes[spl_object_id($client)];
-                    if (!$invocationRejected) {
-                        $outcomes[] = new InvocationOutcome(
-                            sequence: $steps,
-                            command: $name,
-                            variant: null,
-                            clientId: $client::class . '#' . $clientIndex,
-                            clientIndex: $clientIndex,
-                            clientClass: $client::class,
-                            operation: $operation === 'fuzz' ? 'normal' : $operation,
-                            replyType: $replyType,
-                            reply: $replySummary,
-                            redisErrors: $redisErrors,
-                            warnings: $invocationWarnings,
-                            exception: $exceptionDetails,
-                            durationSeconds: $duration,
-                            modeBefore: $modeBefore,
-                            modeAfter: $this->clientMode($client),
-                            slotPolicy: $slotPolicy->value,
-                        );
-                    }
-                    Command::setCapturedWarningCommand(null);
-                    $differentialOracle?->finishStep();
-                }
-
-                if ($invocationRejected) {
-                    $steps--;
-                    $results[$name]['count']--;
-                    if ($results[$name]['count'] === 0) {
-                        unset($results[$name]);
-                    }
-                    if ($slotPolicy === SlotPolicy::CrossSlot) {
-                        $crossSlotSteps--;
-                    }
-                    $consecutiveHookRejections++;
-                    if ($consecutiveHookRejections >= self::MAX_CONSECUTIVE_HOOK_REJECTIONS) {
+                    if (++$consecutiveHookRejections >= self::MAX_CONSECUTIVE_HOOK_REJECTIONS) {
                         throw new \UnderflowException(sprintf(
                             'Hooks rejected %d consecutive generated invocations; the selected workload may be impossible',
                             self::MAX_CONSECUTIVE_HOOK_REJECTIONS,
                         ));
                     }
                     continue;
+                } catch (HookExecutionFailed $failure) {
+                    throw $failure;
+                } catch (\Throwable $caught) {
+                    $throwable = $caught;
+                } finally {
+                    $duration = (hrtime(true) - $invocationStarted) / 1e9;
+                    $redisErrors = Command::finishInvocationRedisErrors();
+                    Command::setCapturedWarningCommand(null);
+                    $differentialOracle?->finishStep();
                 }
-                $consecutiveHookRejections = 0;
 
-                if ($caughtDiagnostic === null) {
-                    foreach ($redisErrors as $redisError) {
-                        $diagnostic = 'Redis error: ' . $redisError;
-                        if ($this->matchesCatch($diagnostic, $configuration->catchPattern)) {
-                            $caughtDiagnostic = $diagnostic;
-                            break;
-                        }
-                    }
+                $consecutiveHookRejections = 0;
+                $steps = $sequence;
+                if ($slotPolicy === SlotPolicy::CrossSlot) {
+                    $crossSlotSteps++;
                 }
-                if ($caughtDiagnostic === null && $configuration->catchPattern !== null) {
-                    foreach (array_keys($invocationWarnings) as $warning) {
-                        if ($this->matchesCatch($warning, $configuration->catchPattern)) {
-                            $caughtDiagnostic = $warning;
-                            break;
-                        }
+
+                $results[$name] ??= ['count' => 0, 'replies' => [], 'exceptions' => []];
+                $results[$name]['count']++;
+                $replyType = null;
+                if ($throwable === null) {
+                    $replyType = ValueSummary::type($reply);
+                    $results[$name]['replies'][$replyType] = ($results[$name]['replies'][$replyType] ?? 0) + 1;
+                    if ($reply === false) {
+                        $falseReplyClients[$name][spl_object_id($client)] = true;
                     }
+                } else {
+                    $exception = $throwable::class . ': ' . $throwable->getMessage();
+                    $results[$name]['exceptions'][$exception] = ($results[$name]['exceptions'][$exception] ?? 0) + 1;
                 }
+
+                $clientIndex = $clientIndexes[spl_object_id($client)];
+                $outcomes[] = $outcome = new InvocationOutcome(
+                    sequence: $steps,
+                    command: $name,
+                    variant: null,
+                    clientId: $client::class . '#' . $clientIndex,
+                    clientIndex: $clientIndex,
+                    clientClass: $client::class,
+                    operation: $operation,
+                    replyType: $replyType,
+                    reply: $throwable === null ? ValueSummary::summarize($reply) : null,
+                    redisErrors: $redisErrors,
+                    warnings: WarningCollector::difference(
+                        $warningsBefore,
+                        Command::capturedWarnings(),
+                    ),
+                    exception: $throwable === null ? null : [
+                        'class' => $throwable::class,
+                        'message' => $throwable->getMessage(),
+                        'code' => $throwable->getCode(),
+                    ],
+                    durationSeconds: $duration,
+                    modeBefore: $modeBefore,
+                    modeAfter: $this->clientMode($client),
+                    slotPolicy: $slotPolicy->value,
+                );
+
+                $caughtDiagnostic = $outcome->matchingDiagnostic($configuration->catchPattern);
                 if ($caughtDiagnostic !== null) {
                     break;
                 }
@@ -403,7 +352,10 @@ final class Tester
             if ($scriptLogging) {
                 ScriptLogger::finish();
             }
-            $relayStats?->sample();
+            /* A sampling failure must not replace the throwable in flight. */
+            if ($runFailure === null) {
+                $relayStats?->sample();
+            }
             /* Last: the clients are still connected and usable, but the run's
                own accounting is closed, so hook traffic is not counted. */
             $this->releaseClients($clients, $runFailure);
@@ -460,9 +412,9 @@ final class Tester
     }
 
     /**
-     * Give preDestructor hooks a last crack at every client. A hook failure
-     * must not replace the throwable that ended the run, so with a run failure
-     * in flight it is reported instead of thrown.
+     * Give preDestructor hooks a last crack at every client, even when one of
+     * them fails. The first failure is thrown afterwards; later ones, and any
+     * failure while the run itself is already failing, are only logged.
      *
      * @param non-empty-list<Redis|RedisCluster|Relay|Cluster> $clients
      */
@@ -472,15 +424,21 @@ final class Tester
             return;
         }
 
+        $firstFailure = null;
         foreach ($clients as $index => $client) {
             try {
                 $this->hooks->dispatchPreDestructor($client, $index);
             } catch (HookExecutionFailed $failure) {
-                if ($runFailure === null) {
-                    throw $failure;
+                if ($runFailure === null && $firstFailure === null) {
+                    $firstFailure = $failure;
+                    continue;
                 }
                 Log::warning($failure->getMessage(), ['client' => $client::class]);
             }
+        }
+
+        if ($firstFailure !== null) {
+            throw $firstFailure;
         }
     }
 
@@ -570,11 +528,6 @@ final class Tester
         return $commands;
     }
 
-    private function matchesCatch(string $diagnostic, ?string $search): bool
-    {
-        return $search !== null && stripos($diagnostic, $search) !== false;
-    }
-
     /**
      * @param non-empty-list<Redis|RedisCluster|Relay|Cluster> $clients
      */
@@ -625,10 +578,48 @@ final class Tester
         return array_values(array_filter(
             $clients,
             static fn (Redis|RedisCluster|Relay|Cluster $client): bool =>
-                ($command instanceof FuzzInterface && method_exists($client, $command->name()))
-                || ($raw && $command instanceof FuzzRawInterface)
-                || ($rawChaos && !self::isLocal($command)),
+                self::operations($client, $command, $raw, $rawChaos) !== [],
         ));
+    }
+
+    /**
+     * The surfaces this client can exercise the command through. A client is
+     * eligible for a command exactly when there is at least one.
+     *
+     * @return list<'normal'|'raw'|'raw-chaos'>
+     */
+    private static function operations(
+        Redis|RedisCluster|Relay|Cluster $client,
+        Command $command,
+        bool $raw,
+        bool $rawChaos,
+    ): array {
+        $operations = [];
+        if ($command instanceof FuzzInterface && method_exists($client, $command->name())) {
+            $operations[] = 'normal';
+        }
+        if ($raw && $command instanceof FuzzRawInterface) {
+            $operations[] = 'raw';
+        }
+        if ($rawChaos && !self::isLocal($command)) {
+            $operations[] = 'raw-chaos';
+        }
+
+        return $operations;
+    }
+
+    private function invoke(
+        Command $command,
+        string $operation,
+        Redis|RedisCluster|Relay|Cluster $client,
+        FuzzConfig $arguments,
+    ): mixed {
+        return match (true) {
+            $operation === 'raw-chaos' => $command->fuzzRawChaos($client, $arguments),
+            $operation === 'raw' && $command instanceof FuzzRawInterface => $command->fuzzRaw($client, $arguments),
+            $operation === 'normal' && $command instanceof FuzzInterface => $command->fuzz($client, $arguments),
+            default => throw new \LogicException('Selected operation is not implemented by the command'),
+        };
     }
 
     /* Client-side helpers (_compress, getOption, ...) have no server command,
@@ -636,40 +627,6 @@ final class Tester
     private static function isLocal(Command $command): bool
     {
         return ($command->flags() & Command::LOCAL) !== 0;
-    }
-
-    private function replyType(mixed $reply): string
-    {
-        return ValueSummary::type($reply);
-    }
-
-    /**
-     * Keep reports JSON-safe and bounded even when a client returns binary or
-     * deeply nested data.
-     *
-     * @return array<string, mixed>
-     */
-    private function summarizeReply(mixed $reply): array
-    {
-        return ValueSummary::summarize($reply);
-    }
-
-    /**
-     * @param array<string, int> $before
-     * @param array<string, int> $after
-     * @return array<string, int>
-     */
-    private function warningDifference(array $before, array $after): array
-    {
-        $difference = [];
-        foreach ($after as $warning => $count) {
-            $added = $count - ($before[$warning] ?? 0);
-            if ($added > 0) {
-                $difference[$warning] = $added;
-            }
-        }
-
-        return $difference;
     }
 
     private function clientMode(Redis|RedisCluster|Relay|Cluster $client): ?int

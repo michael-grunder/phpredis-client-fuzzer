@@ -25,7 +25,7 @@ abstract class KeyRangeCommand extends Command implements FuzzInterface,
     public function fuzzRaw(Redis|RedisCluster|Relay|Cluster $client,
                             FuzzConfig $config): mixed
     {
-        return $this->exec(
+        return $this->execRaw(
             $client,
             $config->getRandomKey($this->type()),
             ...$this->randomRange($config->getMembers())
