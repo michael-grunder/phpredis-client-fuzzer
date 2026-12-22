@@ -23,7 +23,7 @@ class append extends Command implements FuzzInterface, FuzzRawInterface {
     }
 
     public function flags(): int {
-        return self::WRITE | self::RAW | self::INVALIDATING;
+        return self::WRITE | self::INVALIDATING;
     }
 
     public function fuzzGeneric(Redis|RedisCluster|Relay|Cluster $client,

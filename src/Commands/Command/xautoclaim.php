@@ -32,7 +32,7 @@ class xautoclaim extends Command implements FuzzInterface, FuzzRawInterface {
         $extra = match(rand(0, 2)) {
             0 => [],
             1 => [rand(1, $config->randomMemberCount())],
-            2 => [rand(1, $config->randomMemberCount()), rand() & 1],
+            2 => [rand(1, $config->randomMemberCount()), (bool) (rand() & 1)],
         };
 
         return $this->exec(

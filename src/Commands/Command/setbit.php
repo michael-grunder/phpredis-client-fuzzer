@@ -31,7 +31,8 @@ class setbit extends Command implements FuzzInterface, FuzzRawInterface {
             $client,
             $config->getRandomKey($this->type()),
             rand(0, $config->getMaxLen() * 8),
-            rand(0, 1),
+            // rawCommand() would send false as an empty string.
+            $fn === 'execRaw' ? rand(0, 1) : (bool) rand(0, 1),
         );
     }
 }

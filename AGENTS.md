@@ -85,7 +85,7 @@ entries for those scripts inside `local-scripts/`, not in this package's
 
 Concrete filenames, namespaces, and class names must remain compatible with the
 registry's filename-derived loader. Set the narrowest key `type()` and all
-applicable flags. In particular, mark blocking, local, raw, admin, flush, and
+applicable flags. In particular, mark blocking, local, admin, flush, and
 deliberately crashing commands accurately because these flags enforce default
 safety gates.
 

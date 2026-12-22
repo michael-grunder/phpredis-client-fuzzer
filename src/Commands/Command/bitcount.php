@@ -31,14 +31,14 @@ class bitcount extends Command implements FuzzInterface,
     {
         $args = [$config->getRandomKey($this->type())];
 
-        $rng = rand(0, 4);
-
-        if ($rng--)
+        $optional = rand(0, 3);
+        if ($optional >= 1)
             $args[] = rand(-1 * $config->getMaxLen(), $config->getMaxLen());
-        if ($rng--)
+        if ($optional >= 2)
             $args[] = rand(-1 * $config->getMaxLen(), $config->getMaxLen());
-        if ($rng--) {
-            $args[] = stripos($fn, 'raw') ? ($rng > 0 ? 'BYTE' : 'BIT') : ($rng > 0);
+        if ($optional >= 3) {
+            $bybit = rand(0, 1) === 1;
+            $args[] = $fn === 'execRaw' ? ($bybit ? 'BIT' : 'BYTE') : $bybit;
         }
 
         return $this->$fn($client, ...$args);

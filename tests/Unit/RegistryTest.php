@@ -102,7 +102,7 @@ final class RegistryTest extends TestCase
     {
         $registry = (new CommandFilter())->apply(new Registry(), new RunConfiguration());
         $excluded = Command::BLOCKING | Command::LOCAL | Command::ADMIN
-            | Command::FLUSH | Command::CRASH | Command::RAW | Command::STATEFUL | Command::CONNECTION;
+            | Command::FLUSH | Command::CRASH | Command::STATEFUL | Command::CONNECTION;
 
         foreach ($registry as $command) {
             self::assertSame(0, $command->flags() & $excluded, $command->name());
@@ -176,15 +176,18 @@ final class RegistryTest extends TestCase
         self::assertSame(Command::CRASH, $crash->flags());
     }
 
-    public function testRawChaosEnablesCommandsThatRequireRawExecution(): void
+    public function testRawByteCommandsRunByDefault(): void
     {
-        $registry = (new CommandFilter())->apply(
-            new Registry(),
-            new RunConfiguration(rawChaos: true),
-        );
+        $registry = (new CommandFilter())->apply(new Registry(), new RunConfiguration());
 
         self::assertNotNull($registry->get('append'));
         self::assertNotNull($registry->get('getrange'));
+    }
+
+    public function testRawChaosDoesNotEnableUnsafeCommands(): void
+    {
+        $registry = (new CommandFilter())->apply(new Registry(), new RunConfiguration(rawChaos: true));
+
         self::assertNull($registry->get('flushall'));
     }
 

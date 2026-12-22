@@ -17,6 +17,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `PFMERGE`, `SDIFFSTORE`, `SETNX`, `SINTERSTORE` and `SUNIONSTORE` are now
   flagged `invalidating`.
 
+- `GETRANGE` and `APPEND` run by default. They were the only commands with the
+  `raw` flag, which hid them unless `--raw` or `--raw-chaos` was given.
+
 - `Tester::run()` commits a step only after hooks accept it, and shares one
   definition of command eligibility and one `--catch` matcher with saturation.
 
@@ -34,6 +37,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   selection and any gdb backtraces, so new captures show up without `r`.
 
 ### Fixed
+
+- Every `SETBIT` and `BITPOS` client-method call, and most `XTRIM` and many
+  `XAUTOCLAIM` and `BITCOUNT` calls, failed with a `TypeError` before reaching
+  Redis because the generators passed the wrong argument types. `XTRIM` now also
+  sends a threshold that matches `MINID` or `MAXLEN`, and `LIMIT` only with `~`.
 
 - `--raw` runs of `GETRANGE`, `LRANGE`, `LTRIM` and `HSET` called the client
   method instead of `rawCommand()`. Raw list pushes, `HMSET`, `HSETEX`,
@@ -86,6 +94,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Previously Relay-vs-PhpRedis runs diverged on identical `TypeError`s.
 
 ### Removed
+
+- The `raw` command flag (`Command::RAW`, `@raw`). `--raw` and `--raw-chaos` are
+  unchanged.
 
 - Unused internals: `Commands\Stats`, `Commands\Totals`,
   `Registry::randomCommand()`, `Utilities::panicAbort()`,

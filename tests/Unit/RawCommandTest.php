@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Mgrunder\RedisClientTester\Tests\Unit;
 
 use Mgrunder\RedisClientTester\Commands\Registry;
+use Mgrunder\RedisClientTester\Commands\FuzzInterface;
 use Mgrunder\RedisClientTester\Commands\FuzzRawInterface;
 use Mgrunder\RedisClientTester\Commands\FuzzConfig;
 use Mgrunder\RedisClientTester\ClientInvoker;
@@ -57,38 +58,41 @@ trait RecordsUnknownCommand
     }
 }
 
+final class RecordingInvoker implements ClientInvoker
+{
+    /** @var list<array{string, list<mixed>}> */
+    private array $calls = [];
+
+    /** @return list<array{string, list<mixed>}> */
+    public function takeCalls(): array
+    {
+        $calls = $this->calls;
+        $this->calls = [];
+
+        return $calls;
+    }
+
+    public function invoke(
+        \Redis|\RedisCluster|\Relay\Relay|\Relay\Cluster $client,
+        string $method,
+        array $arguments,
+    ): mixed {
+        $this->calls[] = [$method, $arguments];
+
+        return match ($method) {
+            'getMode' => \Redis::ATOMIC,
+            'getLastError' => null,
+            default => false,
+        };
+    }
+}
+
 final class RawCommandTest extends TestCase
 {
     /** Every raw generator must emit scalars through rawCommand(). */
     public function testRawSurfacesNeverFallBackToTheClientMethod(): void
     {
-        $invoker = new class implements ClientInvoker {
-            /** @var list<array{string, list<mixed>}> */
-            private array $calls = [];
-
-            /** @return list<array{string, list<mixed>}> */
-            public function takeCalls(): array
-            {
-                $calls = $this->calls;
-                $this->calls = [];
-
-                return $calls;
-            }
-
-            public function invoke(
-                \Redis|\RedisCluster|\Relay\Relay|\Relay\Cluster $client,
-                string $method,
-                array $arguments,
-            ): mixed {
-                $this->calls[] = [$method, $arguments];
-
-                return match ($method) {
-                    'getMode' => \Redis::ATOMIC,
-                    'getLastError' => null,
-                    default => false,
-                };
-            }
-        };
+        $invoker = new RecordingInvoker();
         // A serializer makes the value generator produce arrays and objects.
         $client = new \Redis();
         $client->setOption(\Redis::OPT_SERIALIZER, \Redis::SERIALIZER_PHP);
@@ -118,6 +122,46 @@ final class RawCommandTest extends TestCase
                         }
                     }
                 }
+            }
+        }
+    }
+
+    /** Strict clients reject integers where they declare booleans or strings. */
+    public function testNormalSurfacesUseDeclaredArgumentTypes(): void
+    {
+        $types = [
+            'bitcount' => ['string', 'int', 'int', 'bool'],
+            'bitpos' => ['string', 'bool', 'int', 'int', 'bool'],
+            'setbit' => ['string', 'int', 'bool'],
+            'xautoclaim' => ['string', 'string', 'string', 'int', 'string', 'int', 'bool'],
+            'xtrim' => ['string', 'string', 'bool', 'bool', 'int'],
+        ];
+        $invoker = new RecordingInvoker();
+        $client = new \Redis();
+        $registry = new Registry();
+        mt_srand(42);
+
+        foreach ($types as $name => $expected) {
+            $command = $registry->get($name);
+            self::assertInstanceOf(FuzzInterface::class, $command);
+            $command->setClientInvoker($invoker);
+            for ($i = 0; $i < 50; $i++) {
+                $config = (new FuzzConfig())->setMembers(4);
+                $config->beginCommand($command);
+                $command->fuzz($client, $config);
+                $seen = 0;
+                foreach ($invoker->takeCalls() as [$method, $arguments]) {
+                    if (strtolower($method) !== $name) {
+                        continue;
+                    }
+                    $seen++;
+                    self::assertSame(
+                        array_slice($expected, 0, count($arguments)),
+                        array_map(get_debug_type(...), $arguments),
+                        $name,
+                    );
+                }
+                self::assertSame(1, $seen, $name);
             }
         }
     }

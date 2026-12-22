@@ -3106,7 +3106,7 @@ All settings are constructor arguments on the immutable `RunConfiguration`:
 | `commands` | `[]` | Command name, glob, and flag filters |
 | `commandGroups` | `[]` | Additional lists of command filters, ANDed with `commands` and each other; positives within each list use OR |
 | `weights` | `[]` | Command or flag weights |
-| `raw` | `false` | Enable raw-protocol paths and raw commands |
+| `raw` | `false` | Also run commands through `rawCommand()` |
 | `rawChaos` | `false` | Enable raw-protocol calls with a real command name and arbitrary scalar arguments |
 | `includeBlocking` | `false` | Include blocking commands |
 | `includeLocal` | `false` | Include client-local state changes, including runtime option mutation and Relay cluster slot-cache invalidation |
@@ -3257,7 +3257,7 @@ groups are server-controlled and remain in force when a request supplies a
 so it can only narrow the selection, and `seconds=0` keeps the server's limit.
 
 Supported flags are `read`, `write`, `delete`, `flush`, `blocking`, `cached`,
-`invalidating`, `expire`, `raw`, `select`, `admin`, `scan`, `local`, `crash`,
+`invalidating`, `expire`, `select`, `admin`, `scan`, `local`, `crash`,
 `crossslot`, `stateful`, `connection`, and `common`.
 Safety category switches are applied after name filters, so
 explicitly naming `flushall` still requires `includeFlush: true`.

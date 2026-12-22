@@ -27,28 +27,24 @@ class xtrim extends Command implements FuzzInterface, FuzzRawInterface {
     public function fuzz(Redis|RedisCluster|Relay|Cluster $client,
                          FuzzConfig $config): mixed
     {
+        $minid = rand(0, 1) === 1;
+        $approx = rand(0, 1) === 1;
+        /* RedisCluster's stub declares an int, but it parses a string too. */
         $args = [
             $config->getRandomKey($this->type()),
-            Events::instance()->randomId(),
+            $minid
+                ? Events::instance()->randomId()
+                : (string) rand(0, $config->getMembers()),
         ];
 
-        switch (rand() % 4) {
-            case 3:
-                $approx = rand() & 1;
-                $args[] = $approx;
-                $args[] = rand() & 1;
-                if ($approx)
+        if ($minid || rand(0, 1) === 1) {
+            $args[] = $approx;
+            if ($minid || rand(0, 1) === 1) {
+                $args[] = $minid;
+                /* LIMIT is only valid together with approximate trimming. */
+                if ($approx && rand(0, 1) === 1)
                     $args[] = rand(0, $config->randomMemberCount());
-                break;
-            case 2:
-                $args[] = rand() & 1;
-                $args[] = rand() & 1;
-                break;
-            case 1:
-                $args[] = rand() & 1;
-                break;
-            default:
-                // No extra args
+            }
         }
 
         return $this->exec($client, ...$args);
@@ -63,18 +59,17 @@ class xtrim extends Command implements FuzzInterface, FuzzRawInterface {
             $config->getRandomKey($this->type()),
         ];
 
-        if ($rand & 1) {
-            $args[] = 'MINID';
-            $args[] = Events::instance()->randomId();
-        } else {
-            $args[] = 'MAXLEN';
-            $args[] = rand(0, $config->getMembers());
-        }
+        $minid = ($rand & 1) !== 0;
+        $approx = ($rand & 2) !== 0;
+        array_push(
+            $args,
+            $minid ? 'MINID' : 'MAXLEN',
+            $approx ? '~' : '=',
+            $minid ? Events::instance()->randomId() : rand(0, $config->getMembers()),
+        );
 
-        $args[] = $rand & 2 ? '=' : '~';
-        $args[] = Events::instance()->randomId();
-
-        if ($rand & 4) {
+        /* LIMIT is only valid together with approximate trimming. */
+        if ($approx && $rand & 4) {
             $args[] = 'LIMIT';
             $args[] = rand(0, $config->getMembers());
         }

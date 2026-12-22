@@ -26,16 +26,16 @@ class bitpos extends Command implements FuzzInterface, FuzzRawInterface {
     {
         $args = [
             $config->getRandomKey($this->type()),
-            rand() & 1,
+            (bool) (rand() & 1),
         ];
 
-        $rng = rand(0, 4);
-        if ($rng--)
+        $optional = rand(0, 3);
+        if ($optional >= 1)
             $args[] = rand(0, $config->getMaxLen());
-        if ($rng--)
+        if ($optional >= 2)
             $args[] = rand(0, $config->getMaxLen());
-        if ($rng--)
-            $args[] = $rng > 0;
+        if ($optional >= 3)
+            $args[] = rand(0, 1) === 1;
 
         return $this->exec($client, ...$args);
     }

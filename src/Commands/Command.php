@@ -39,7 +39,6 @@ abstract class Command implements HasWeight {
     public const CACHED       = (1 << 6);
     public const INVALIDATING = (1 << 7);
     public const EXPIRE       = (1 << 8);
-    public const RAW          = (1 << 10);
     public const SELECT       = (1 << 12);
     public const ADMIN        = (1 << 13);
     public const SCAN         = (1 << 14);
@@ -79,7 +78,6 @@ abstract class Command implements HasWeight {
         'cached' => self::CACHED,
         'invalidating' => self::INVALIDATING,
         'expire' => self::EXPIRE,
-        'raw' => self::RAW,
         'select' => self::SELECT,
         'admin' => self::ADMIN,
         'scan' => self::SCAN,

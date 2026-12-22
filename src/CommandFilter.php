@@ -21,10 +21,7 @@ final class CommandFilter
             $this->applyPatterns($registry, $group, $names);
         }
 
-        $excludedFlags = Command::RAW;
-        if ($configuration->raw || $configuration->rawChaos) {
-            $excludedFlags &= ~Command::RAW;
-        }
+        $excludedFlags = 0;
         if (!$configuration->includeBlocking) {
             $excludedFlags |= Command::BLOCKING;
         }

@@ -19,7 +19,7 @@ class getrange extends KeyRangeCommand {
     }
 
     public function flags(): int {
-        return self::READ | self::RAW | self::CACHED;
+        return self::READ | self::CACHED;
     }
 
     public function type(): string {
