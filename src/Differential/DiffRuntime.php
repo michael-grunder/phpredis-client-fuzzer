@@ -18,7 +18,8 @@ namespace Mgrunder\RedisClientTester\Differential;
  *
  *   prefix   every key the case touches starts with it
  *   setup    raw Redis commands (argv lists) sent over the neutral connection
- *   test     client operations: [method, args, comparison mode]
+ *   test     client operations: [method, args, comparison mode], plus a
+ *            fourth element, `peer`, when another client issues the operation
  *   options  client options applied identically to both clients
  *   order    which client runs first
  *
@@ -27,7 +28,14 @@ namespace Mgrunder\RedisClientTester\Differential;
  * only, for random replies), `ttl`/`pttl` (timing tolerance), and
  * `exec:<mode>,<mode>,...` for transaction and pipeline results.
  *
- * @phpstan-type Operation array{0: string, 1: list<mixed>, 2: string}
+ * A peer operation runs on a separate PhpRedis connection whichever client is
+ * under test, so Relay learns of the write only from the server's invalidation.
+ * It is always followed by a PING on the client under test. Redis queues the
+ * invalidation before it answers the peer, and pushes and replies share one
+ * ordered connection, so once the PING returns the invalidation has arrived: a
+ * stale read after that is a defect, not timing.
+ *
+ * @phpstan-type Operation array{0: string, 1: list<mixed>, 2: string, 3?: 'peer'}
  * @phpstan-type ClientOptions array{serializer: string, compression: string, relay_cache: bool}
  * @phpstan-type RuntimeCase array{
  *     prefix: string,
@@ -44,17 +52,20 @@ namespace Mgrunder\RedisClientTester\Differential;
  *     read_timeout: float,
  *     auth: string|list<string>|null,
  *     ttl_tolerance_ms: int,
- *     strict_messages: bool
+ *     strict_messages: bool,
+ *     ephemeral?: bool
  * }
  * @phpstan-type Outcome array{value: mixed, exception: string|null, warnings: list<string>, error: string|null}
  * @phpstan-type StateEntry array{0: string, 1: string, 2: mixed, 3: int}
  * @phpstan-type Snapshot list<StateEntry>
+ * @phpstan-type CacheCoverage array{hits: int, peer_writes: int, peer_cached: int}
  * @phpstan-type Execution array{
  *     client: string,
  *     initial: Snapshot,
  *     outcomes: list<Outcome>,
  *     states: list<Snapshot>|null,
- *     final: Snapshot
+ *     final: Snapshot,
+ *     cache?: CacheCoverage
  * }
  * @phpstan-type Comparison array{
  *     initial: string|null,
@@ -67,6 +78,7 @@ final class DiffRuntime
 {
     public const PHPREDIS = 'phpredis';
     public const RELAY = 'relay';
+    public const PEER = 'peer';
 
     private const ERROR = "\0resp-error";
 
@@ -690,18 +702,30 @@ final class DiffRuntime
         $client = self::client($kind, $server, $case['options']);
         $outcomes = [];
         $states = $perOpState ? [] : null;
+        $peer = null;
+        $cache = ['hits' => -self::cacheHits($kind), 'peer_writes' => 0, 'peer_cached' => 0];
         try {
             foreach ($case['test'] as $op) {
-                $outcomes[] = self::invoke($client, $op);
+                if (self::isPeer($op)) {
+                    $peer ??= self::client(self::PHPREDIS, $server, $case['options']);
+                    $cache['peer_writes']++;
+                    $cache['peer_cached'] += (int) self::tracksAny($client, $op, $case['prefix']);
+                    $outcomes[] = self::fence($client, self::invoke($peer, $op));
+                } else {
+                    $outcomes[] = self::invoke($client, $op);
+                }
                 if ($states !== null) {
                     $states[] = self::snapshot($socket, $case['prefix']);
                 }
             }
+            $cache['hits'] += self::cacheHits($kind);
         } finally {
-            try {
-                /** @var \Redis|\Relay\Relay $client */
-                $client->close();
-            } catch (\Throwable) {
+            foreach ([$client, $peer] as $connection) {
+                try {
+                    /** @var \Redis|\Relay\Relay|null $connection */
+                    $connection?->close();
+                } catch (\Throwable) {
+                }
             }
         }
 
@@ -711,7 +735,63 @@ final class DiffRuntime
             'outcomes' => $outcomes,
             'states' => $states,
             'final' => self::snapshot($socket, $case['prefix']),
+            'cache' => $cache,
         ];
+    }
+
+    /** @param Operation $op */
+    public static function isPeer(array $op): bool
+    {
+        return ($op[3] ?? null) === self::PEER;
+    }
+
+    /**
+     * Wait until the client under test has received everything Redis sent it
+     * before the peer's reply. A failed round trip is recorded on the peer
+     * operation, because later reads would then prove nothing.
+     *
+     * @param Outcome $outcome
+     * @return Outcome
+     */
+    private static function fence(object $client, array $outcome): array
+    {
+        $ping = self::invoke($client, ['ping', [], 'exact']);
+        if ($ping['exception'] !== null || !$ping['value']) {
+            $outcome['exception'] = 'FenceFailed: ' . ($ping['exception'] ?? $ping['error'] ?? 'PING returned ' . self::show($ping['value']));
+        }
+
+        return $outcome;
+    }
+
+    /**
+     * Whether Relay holds any key the operation names; a flush names them all.
+     *
+     * @param Operation $op
+     */
+    private static function tracksAny(object $client, array $op, string $prefix): bool
+    {
+        if (!$client instanceof \Relay\Relay) {
+            return false;
+        }
+
+        foreach ($op[1] as $argument) {
+            $names = is_array($argument) ? [...array_keys($argument), ...array_values($argument)] : [$argument];
+            foreach ($names as $name) {
+                if (is_string($name) && str_starts_with($name, $prefix) && $client->isTracked($name)) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    /** Relay's cache hit counter, which every process sharing its memory adds to. */
+    private static function cacheHits(string $kind): int
+    {
+        $stats = $kind === self::RELAY ? \Relay\Relay::stats() : [];
+
+        return is_array($stats['stats'] ?? null) ? self::integer($stats['stats']['hits'] ?? 0) : 0;
     }
 
     /**
@@ -839,7 +919,7 @@ final class DiffRuntime
     /** @param Operation $op */
     public static function describeOp(array $op): string
     {
-        return $op[0] . '(' . implode(', ', array_map(self::show(...), $op[1])) . ')';
+        return (self::isPeer($op) ? '[peer] ' : '') . $op[0] . '(' . implode(', ', array_map(self::show(...), $op[1])) . ')';
     }
 
     /** @param list<string> $argv */
@@ -894,13 +974,20 @@ final class DiffRuntime
      */
     public static function main(array $case, array $server): int
     {
-        $host = getenv('REDIS_HOST');
-        if (is_string($host) && $host !== '') {
-            $server['host'] = $host;
+        // A run on its own private server must not be redirected to another one.
+        if (empty($server['ephemeral'])) {
+            $host = getenv('REDIS_HOST');
+            if (is_string($host) && $host !== '') {
+                $server['host'] = $host;
+            }
+            $port = getenv('REDIS_PORT');
+            if (is_string($port) && ctype_digit($port)) {
+                $server['port'] = (int) $port;
+            }
         }
-        $port = getenv('REDIS_PORT');
-        if (is_string($port) && ctype_digit($port)) {
-            $server['port'] = (int) $port;
+        if ($server['port'] === 0) {
+            fwrite(STDERR, "found on a private server that no longer exists; set REDIS_PORT to a disposable Redis\n");
+            return 2;
         }
         $order = getenv('DIFF_ORDER');
         if (is_string($order) && $order !== '') {

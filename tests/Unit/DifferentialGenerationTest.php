@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Mgrunder\RedisClientTester\Tests\Unit;
 
 use Mgrunder\RedisClientTester\Differential\CaseGenerator;
+use Mgrunder\RedisClientTester\Differential\DiffRuntime;
 use Mgrunder\RedisClientTester\Differential\GeneratorOptions;
 use Mgrunder\RedisClientTester\Differential\Minimizer;
 use Mgrunder\RedisClientTester\Differential\PhpLiteral;
@@ -104,6 +105,48 @@ final class DifferentialGenerationTest extends TestCase
 
         $this->expectException(\InvalidArgumentException::class);
         CaseGenerator::resolveFilter(['@nope']);
+    }
+
+    public function testPeerSequencesReadWriteAndRepeatTheRead(): void
+    {
+        $generator = new CaseGenerator(new GeneratorOptions(steps: 90, peerChance: 1.0));
+        $sameKey = $sequences = 0;
+        for ($seed = 0; $seed < 20; $seed++) {
+            $case = $generator->generate($seed, 0, 'fuzz:t:');
+            self::assertTrue(Minimizer::wellFormed($case));
+            foreach (array_chunk($case->test, 3) as [$read, $write, $again]) {
+                $sequences++;
+                self::assertSame(serialize($read), serialize($again));
+                self::assertFalse(DiffRuntime::isPeer($read));
+                self::assertTrue(DiffRuntime::isPeer($write));
+                $keys = self::keyArguments($read[0], $read[1]);
+                $sameKey += (int) (array_intersect($keys, self::keyArguments($write[0], $write[1])) !== []);
+            }
+        }
+        self::assertGreaterThan(0.75, $sameKey / $sequences);
+    }
+
+    public function testPeerChanceNeedsAReadAndAWriteOfOneType(): void
+    {
+        self::assertSame(['hash'], array_keys(CaseGenerator::peerChoices(['hGet', 'hSet', 'get', 'sAdd'])));
+        $this->expectException(\InvalidArgumentException::class);
+        new GeneratorOptions(peerChance: 0.5, commands: ['get', 'hSet']);
+    }
+
+    public function testPeerOperationsSurviveSavingAndStayOutsideBlocks(): void
+    {
+        $peer = ['set', ['p:a', 'v'], 'exact', 'peer'];
+        $case = new DiffCase(0, 0, 'p:', [], [['get', ['p:a'], 'exact'], $peer], self::OPTIONS, ['phpredis', 'relay']);
+        self::assertSame($case->test, DiffCase::fromJson($case->toJson())->test);
+        self::assertTrue(Minimizer::wellFormed($case));
+        self::assertFalse(Minimizer::wellFormed($case->withTest([['multi', [], 'exact'], $peer])));
+
+        $server = ['host' => '127.0.0.1', 'port' => 7777, 'timeout' => 1.0, 'read_timeout' => 1.0, 'auth' => 'hunter2',
+            'ttl_tolerance_ms' => 0, 'strict_messages' => false, 'ephemeral' => true];
+        $source = ReproducerWriter::source($case, $server);
+        self::assertStringContainsString("'exact', 'peer'],", $source);
+        self::assertStringContainsString("'port' => 0,", $source);
+        self::assertStringNotContainsString('hunter2', $source);
     }
 
     /** @return iterable<string, array{string}> */

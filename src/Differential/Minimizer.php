@@ -26,6 +26,8 @@ final class Minimizer
 
     private int $trials = 0;
 
+    private bool $cacheOnly = false;
+
     public function __construct(
         private readonly DifferentialExecutor $executor,
         private readonly float $budgetSeconds = 60.0,
@@ -38,9 +40,14 @@ final class Minimizer
         return $this->trials;
     }
 
-    /** @return TestCase|null The smaller case, or null when nothing smaller verified. */
-    public function minimize(RunPair $original): ?TestCase
+    /**
+     * @param bool $cacheOnly The divergence needs Relay's cache, and so must
+     *        every smaller case.
+     * @return TestCase|null The smaller case, or null when nothing smaller verified.
+     */
+    public function minimize(RunPair $original, bool $cacheOnly = false): ?TestCase
     {
+        $this->cacheOnly = $cacheOnly;
         $signature = $original->signature();
         if ($signature === null) {
             return null;
@@ -87,7 +94,8 @@ final class Minimizer
 
         $this->trials++;
         try {
-            return $this->executor->run($case)->signature() === $signature;
+            return $this->executor->run($case)->signature() === $signature
+                && (!$this->cacheOnly || $this->executor->needsCache($case));
         } catch (\Throwable) {
             return false;
         }
@@ -97,13 +105,17 @@ final class Minimizer
      * Whether MULTI/PIPELINE blocks never nest. The generator only emits
      * closed blocks (a --steps cut may leave the last one open); removing an
      * EXEC must not produce MULTI..PIPELINE, which Relay reports with an
-     * uncatchable fatal error rather than a reply.
+     * uncatchable fatal error rather than a reply. Peer operations stay outside
+     * blocks, where the PING that follows them would be queued.
      */
     public static function wellFormed(TestCase $case): bool
     {
         $open = false;
-        foreach ($case->test as [$method]) {
-            $method = strtolower($method);
+        foreach ($case->test as $op) {
+            if ($open && DiffRuntime::isPeer($op)) {
+                return false;
+            }
+            $method = strtolower($op[0]);
             if ($method === 'multi' || $method === 'pipeline') {
                 if ($open) {
                     return false;
@@ -196,9 +208,11 @@ final class Minimizer
                 }
                 foreach ($this->simpler($case->test[$opIndex][1][$argIndex], $case->prefix) as $replacement) {
                     $test = $case->test;
-                    $args = $test[$opIndex][1];
+                    $op = $test[$opIndex];
+                    $args = $op[1];
                     $args[$argIndex] = $replacement;
-                    $test[$opIndex] = [$test[$opIndex][0], array_values($args), $test[$opIndex][2]];
+                    $op[1] = array_values($args);
+                    $test[$opIndex] = $op;
                     $candidate = $case->withTest($test);
                     if ($this->reproduces($candidate, $signature)) {
                         $case = $candidate;

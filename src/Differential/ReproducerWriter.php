@@ -110,6 +110,9 @@ final class ReproducerWriter
             'and the first difference in replies or resulting Redis state. Exits 1',
             'while the divergence still reproduces, 0 once it no longer does.',
             '',
+            'Operations marked \'peer\' run on a second PhpRedis connection, followed by a',
+            'PING on the client under test so it has received any invalidation.',
+            '',
             'Only keys beneath the prefix below are touched. Override the target with',
             'REDIS_HOST and REDIS_PORT, and the client order with',
             'DIFF_ORDER=phpredis,relay or DIFF_ORDER=relay,phpredis.',
@@ -133,10 +136,15 @@ final class ReproducerWriter
         }
         $caseLiteral .= "    ],\n    'test' => [\n";
         foreach ($case->test as $index => $op) {
-            $caseLiteral .= sprintf("        /* %d */ [%s, %s, %s],\n", $index, PhpLiteral::export($op[0]), PhpLiteral::export($op[1], 2), PhpLiteral::export($op[2]));
+            $caseLiteral .= sprintf("        /* %d */ [%s, %s, %s%s],\n", $index, PhpLiteral::export($op[0]), PhpLiteral::export($op[1], 2), PhpLiteral::export($op[2]), DiffRuntime::isPeer($op) ? ", 'peer'" : '');
         }
         $caseLiteral .= "    ],\n]";
 
+        // A private server is gone by the time anyone runs this. Port 0 makes the
+        // reproducer ask for a target instead of picking one it might flush.
+        if (!empty($server['ephemeral'])) {
+            $server = ['port' => 0, 'auth' => null] + $server;
+        }
         $serverLiteral = PhpLiteral::export([
             'host' => $server['host'],
             'tls_options' => $server['tls_options'] ?? [],

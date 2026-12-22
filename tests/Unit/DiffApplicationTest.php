@@ -24,11 +24,19 @@ final class DiffApplicationTest extends TestCase
 
     public function testRejectedCommandLinesAreStartupErrorsForTheHarness(): void
     {
-        foreach ([['--bogus'], ['--steps=0'], ['--order=sideways'], ['--commands=@nope'], ['--relay-cache=maybe'], ['--wrongtype-chance=2']] as $arguments) {
+        foreach ([['--bogus'], ['--steps=0'], ['--order=sideways'], ['--commands=@nope'], ['--relay-cache=maybe'], ['--wrongtype-chance=2'], ['--ephemeral', '--port=6379'], ['--peer-chance=0.5', '--commands=get']] as $arguments) {
             [$status, , $error] = self::invoke($arguments);
             self::assertSame(ExitCode::STARTUP, $status, implode(' ', $arguments) . ': ' . $error);
             self::assertStringStartsWith('diff: ', $error);
         }
+    }
+
+    public function testAllowFlushAloneAddsFlushesToTheDefaultCatalog(): void
+    {
+        $commands = DiffApplication::selectedCommands(DiffApplication::parseOptions(['--allow-flush']));
+        self::assertContains('flushdb', $commands ?? []);
+        self::assertContains('hGet', $commands ?? []);
+        self::assertNull(DiffApplication::selectedCommands(DiffApplication::parseOptions([])));
     }
 
     public function testAnUnreachableServerIsAnOrdinaryFailure(): void

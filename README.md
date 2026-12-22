@@ -2216,8 +2216,43 @@ Isolation: every key lives under `<prefix-root>:<worker>:<seed>:<case>:`
 (default root `fuzz:diff`, worker defaults to the pid). Cleanup only `SCAN`s
 and `UNLINK`s that prefix, so any number of workers can share one Redis.
 `FLUSHDB`/`FLUSHALL` are never generated unless `--allow-flush` is given, and
-that mode must not run alongside any other worker. Standalone Redis only; this
+that mode must not share a server with any other worker. `--ephemeral` starts a
+private `redis-server` for the run (`--redis-server=BINARY` selects another) and
+stops it afterwards, so concurrent flushing runs are safe. It replaces the
+connection options. Reproducers from such a run name no port, and need
+`REDIS_PORT` set to a disposable server. Standalone Redis only; this
 first version does not support cluster targets.
+
+#### Cache coherence
+
+`--peer-chance=P` tests whether Relay drops cached data that another client
+changes. At that rate, a case reads a key, writes it through a second PhpRedis
+connection, and repeats the read. The ordinary comparison with PhpRedis then
+exposes a stale reply.
+
+No timing tolerance is needed. After each peer write the client under test
+completes a `PING`. Redis queues the invalidation before it answers the peer,
+and sends pushes and replies on one ordered connection, so by then Relay has
+received the invalidation. This covers one Relay connection reading its own
+cached entries. It does not cover entries cached by another connection or
+process, which Relay may serve until their owner next runs a command.
+
+A divergence that disappears with Relay's cache off is reported as `only with
+the Relay cache`, has `needs_relay_cache` set in `metadata.json`, and is
+deduplicated separately. Minimized cases keep that property. The summary line
+counts `cache_hits`, `peer_writes`, and `peer_cached`, the peer writes that
+touched a key Relay had cached. The run exits `78` if Relay is not caching at
+all, and warns if no peer write reached a cached key.
+
+`SWAPDB` is never generated: Redis sends no invalidation for it, so stale
+replies after another client's `SWAPDB` are expected.
+
+```bash
+vendor/bin/diff --ephemeral --allow-flush --peer-chance 0.4 --keys 3 \
+    --cases 0 --seconds 600 --keep-going
+```
+
+#### Examples
 
 ```bash
 # One worker, direct

@@ -88,12 +88,20 @@ final class Target
                 '--cluster-config-file', "nodes-{$index}.conf", '--cluster-node-timeout', '1000',
                 '--masterauth', $this->password];
         }
+        // Where setpriv(1) can, have the kernel stop the server if this process is
+        // killed or crashes before it can. The server must not inherit a
+        // sanitizer runtime preloaded for PHP.
+        exec('setpriv --pdeathsig TERM true 2>/dev/null', $ignored, $status);
+        if ($status === 0) {
+            $args = ['setpriv', '--pdeathsig', 'TERM', ...$args];
+        }
+        $environment = array_diff_key(getenv(), ['LD_PRELOAD' => true]);
         foreach ($reservations as $socket) {
             fclose($socket);
         }
         $process = proc_open($args, [0 => ['file', '/dev/null', 'r'],
             1 => ['file', $this->directory . "/server-{$index}.log", 'a'],
-            2 => ['file', $this->directory . "/server-{$index}.log", 'a']], $pipes);
+            2 => ['file', $this->directory . "/server-{$index}.log", 'a']], $pipes, null, $environment);
         if (!is_resource($process)) {
             throw new \RuntimeException('Cannot launch redis-server');
         }

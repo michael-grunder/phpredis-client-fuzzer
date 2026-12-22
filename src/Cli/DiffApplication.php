@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Mgrunder\RedisClientTester\Cli;
 
+use Mgrunder\RedisClientTester\Compatibility\Target;
 use Mgrunder\RedisClientTester\Differential\CaseGenerator;
 use Mgrunder\RedisClientTester\Differential\DifferentialExecutor;
 use Mgrunder\RedisClientTester\Differential\DiffRuntime;
@@ -14,6 +15,7 @@ use Mgrunder\RedisClientTester\Differential\Rng;
 use Mgrunder\RedisClientTester\Differential\RunPair;
 use Mgrunder\RedisClientTester\Differential\SignatureIndex;
 use Mgrunder\RedisClientTester\Differential\TestCase;
+use Mgrunder\RedisClientTester\Harness\Fs;
 
 /**
  * Entry point for `bin/diff`: the stateful differential fuzzer
@@ -36,10 +38,10 @@ final class DiffApplication
         'steps', 'keys', 'members', 'wrongtype-chance', 'missing-chance', 'edge-chance', 'txn-chance',
         'ttl-chance', 'max-value-bytes', 'serializer', 'compression', 'relay-cache', 'order', 'commands',
         'self-check-every', 'ttl-tolerance-ms', 'output', 'minimize-seconds', 'worker', 'prefix-root',
-        'replay', 'minimize-case',
+        'replay', 'minimize-case', 'peer-chance', 'redis-server',
     ];
 
-    private const FLAG_OPTIONS = ['tls', 'help', 'strict-messages', 'no-dedupe', 'allow-flush', 'no-minimize', 'keep-going', 'verbose', 'fail-on-unstable', 'list-commands'];
+    private const FLAG_OPTIONS = ['tls', 'help', 'strict-messages', 'no-dedupe', 'allow-flush', 'no-minimize', 'keep-going', 'verbose', 'fail-on-unstable', 'list-commands', 'ephemeral'];
 
     /** @var resource */
     private $output;
@@ -54,6 +56,12 @@ final class DiffApplication
      * @var array{case: TestCase, writer: ReproducerWriter, executor: DifferentialExecutor, seed: int, options: GeneratorOptions, save: bool}|null
      */
     private ?array $current = null;
+
+    /** The server started for --ephemeral. */
+    private ?Target $private = null;
+
+    /** Holds that server's log, which is kept unless the run succeeds. */
+    private string $privateDirectory = '';
 
     /**
      * @param resource|null $output
@@ -86,7 +94,7 @@ final class DiffApplication
     /** @return list<string>|null */
     public static function selectedCommands(Options $options): ?array
     {
-        $commands = $options->has('commands') ? CaseGenerator::resolveFilter($options->repeated('commands')) : null;
+        $commands = $options->has('commands') || $options->has('allow-flush') ? CaseGenerator::resolveFilter($options->repeated('commands')) : null;
         if ($commands !== null && $options->has('allow-flush')) {
             $commands = array_values(array_unique([...$commands, 'flushdb', 'flushall']));
         }
@@ -116,10 +124,40 @@ final class DiffApplication
         }
 
         try {
-            return $this->execute($options, ...$config);
+            $status = $this->execute($options, ...$config);
+            if ($status === ExitCode::SUCCESS && $this->private !== null) {
+                $this->private->stop();
+                Fs::removeTree($this->privateDirectory);
+            }
+
+            return $status;
         } catch (\Throwable $throwable) {
             fwrite($this->error, 'diff: ' . get_class($throwable) . ': ' . $throwable->getMessage() . "\n");
             return ExitCode::FAILURE;
+        } finally {
+            $this->private?->stop();
+        }
+    }
+
+    /**
+     * Whether Relay caches a key it just read. When it does not (no shared
+     * memory, no free writer slot), peer writes would pass without testing
+     * anything.
+     *
+     * @param Server $server
+     */
+    private function cacheWorks(DifferentialExecutor $executor, array $server, string $prefix): bool
+    {
+        $client = DiffRuntime::client(DiffRuntime::RELAY, $server, ['serializer' => 'none', 'compression' => 'none', 'relay_cache' => true]);
+        /** @var \Relay\Relay $client */
+        try {
+            DiffRuntime::command($executor->socket(), ['SET', $prefix . 'canary', '1']);
+            $client->get($prefix . 'canary');
+
+            return $client->isTracked($prefix . 'canary');
+        } finally {
+            $client->close();
+            DiffRuntime::reset($executor->socket(), $prefix);
         }
     }
 
@@ -193,12 +231,24 @@ final class DiffApplication
             order: $options->string('order', 'random'),
             allowFlush: $options->has('allow-flush'),
             commands: self::selectedCommands($options),
+            peerChance: $options->number('peer-chance', 0.0),
         );
 
         foreach (['cases', 'seconds', 'self-check-every', 'minimize-seconds'] as $name) {
             if ($options->integer($name, 0) < 0) {
                 throw new \InvalidArgumentException("--{$name} cannot be negative");
             }
+        }
+
+        if ($options->has('ephemeral')) {
+            foreach (['host', 'port', 'username', 'password', 'tls', 'tls-options'] as $name) {
+                if ($options->has($name)) {
+                    throw new \InvalidArgumentException("--ephemeral starts its own server; remove --{$name}");
+                }
+            }
+            $this->privateDirectory = sys_get_temp_dir() . '/diff-redis-' . getmypid() . '-' . bin2hex(random_bytes(4));
+            $this->private = new Target($this->privateDirectory, false, $options->string('redis-server', 'redis-server'));
+            $server = ['port' => $this->private->ports[0], 'auth' => $this->private->password, 'ephemeral' => true] + $server;
         }
 
         return [$server, $generator, new DifferentialExecutor($server)];
@@ -269,7 +319,9 @@ final class DiffApplication
         $minimizeSeconds = $options->integer('minimize-seconds', 60);
         $minimize = !$options->has('no-minimize') && $minimizeSeconds > 0;
 
+        // In this order: saving a fatal case still needs the private server.
         register_shutdown_function($this->saveFatal(...));
+        register_shutdown_function(fn () => $this->private?->stop());
 
         $replay = $options->nullableString('replay');
         if ($replay !== null) {
@@ -289,7 +341,7 @@ final class DiffApplication
                 fwrite($this->output, "the case does not diverge; nothing to minimize\n");
                 return ExitCode::SUCCESS;
             }
-            $this->record($writer, $executor, $pair, 0, $generatorOptions, true, $minimizeSeconds);
+            $this->record($writer, $executor, $pair, 0, $generatorOptions, true, $minimizeSeconds, $executor->needsCache($case));
             return ExitCode::FAILURE;
         }
 
@@ -302,13 +354,20 @@ final class DiffApplication
         if ($root === '' || preg_match('/[*?\[\]\\\\]/', $root . $worker) === 1) {
             throw new \InvalidArgumentException('--prefix-root and --worker must be non-empty and free of glob characters');
         }
+        if ($generatorOptions->peerChance > 0.0
+            && in_array(true, $generatorOptions->relayCache, true)
+            && !$this->cacheWorks($executor, $server, "{$root}:{$worker}:canary:")
+        ) {
+            fwrite($this->error, "diff: --peer-chance needs Relay's cache, but Relay did not cache a key it read; check relay.maxmemory and relay.max_db_writers\n");
+            return ExitCode::STARTUP;
+        }
         $keepGoing = $options->has('keep-going');
         $verbose = $options->has('verbose');
         $failOnUnstable = $options->has('fail-on-unstable');
 
         $generator = new CaseGenerator($generatorOptions);
         $started = microtime(true);
-        $stats = ['cases' => 0, 'operations' => 0, 'divergences' => 0, 'duplicates' => 0, 'flaky' => 0, 'unstable' => 0, 'initial_state' => 0, 'self_checks' => 0];
+        $stats = ['cases' => 0, 'operations' => 0, 'divergences' => 0, 'duplicates' => 0, 'flaky' => 0, 'unstable' => 0, 'initial_state' => 0, 'self_checks' => 0, 'cache_hits' => 0, 'peer_writes' => 0, 'peer_cached' => 0];
         $findings = [];
         $known = new SignatureIndex($writer->root() . '/signatures.txt', !$options->has('no-dedupe'));
 
@@ -322,7 +381,7 @@ final class DiffApplication
             PHP_VERSION,
             phpversion('redis') ?: 'n/a',
             phpversion('relay') ?: 'n/a',
-            $generatorOptions->allowFlush ? ' FLUSH ENABLED (not safe with concurrent workers)' : '',
+            $generatorOptions->allowFlush && $this->private === null ? ' FLUSH ENABLED (not safe with concurrent workers)' : '',
         ));
 
         for ($index = 0; $cases === 0 || $index < $cases; $index++) {
@@ -337,6 +396,10 @@ final class DiffApplication
             $pair = $executor->run($case);
             $stats['cases']++;
             $stats['operations'] += count($case->test);
+            $cache = ($pair->first['client'] === DiffRuntime::RELAY ? $pair->first : $pair->second)['cache'] ?? null;
+            $stats['cache_hits'] += $cache['hits'] ?? 0;
+            $stats['peer_writes'] += $cache['peer_writes'] ?? 0;
+            $stats['peer_cached'] += $cache['peer_cached'] ?? 0;
 
             if ($verbose) {
                 fwrite($this->output, sprintf("case %d %s %s\n", $index, implode('>', $case->order), $pair->summary()));
@@ -351,7 +414,8 @@ final class DiffApplication
             }
 
             if ($pair->diverged()) {
-                $signature = (string) $pair->signature();
+                $cacheOnly = $executor->needsCache($case);
+                $signature = ($cacheOnly ? 'cache:' : '') . $pair->signature();
                 if ($known->seen($signature)) {
                     $stats['duplicates']++;
                     if ($verbose) {
@@ -382,7 +446,7 @@ final class DiffApplication
                 }
 
                 $stats['divergences']++;
-                $findings[] = $this->record($writer, $executor, $pair, $seed, $generatorOptions, $minimize, $minimizeSeconds);
+                $findings[] = $this->record($writer, $executor, $pair, $seed, $generatorOptions, $minimize, $minimizeSeconds, $cacheOnly);
                 $known->add($signature, end($findings));
                 if (!$keepGoing) {
                     break;
@@ -404,6 +468,10 @@ final class DiffApplication
                     }
                 }
             }
+        }
+
+        if ($stats['peer_writes'] > 0 && $stats['peer_cached'] === 0) {
+            fwrite($this->error, "diff: warning: no peer write touched a key Relay had cached, so this run did not test invalidation\n");
         }
 
         $stats['seconds'] = round(microtime(true) - $started, 3);
@@ -478,7 +546,7 @@ final class DiffApplication
     }
 
     /** Analyse, minimize, and save a confirmed divergence; returns the reproducer path. */
-    private function record(ReproducerWriter $writer, DifferentialExecutor $executor, RunPair $pair, int $seed, GeneratorOptions $generatorOptions, bool $minimize, int $minimizeSeconds): string
+    private function record(ReproducerWriter $writer, DifferentialExecutor $executor, RunPair $pair, int $seed, GeneratorOptions $generatorOptions, bool $minimize, int $minimizeSeconds, bool $cacheOnly): string
     {
         $case = $pair->case;
         $analysis = $executor->run($case, true);
@@ -487,7 +555,7 @@ final class DiffApplication
         $trials = 0;
         if ($minimize) {
             $minimizer = new Minimizer($executor, (float) $minimizeSeconds);
-            $minimized = $minimizer->minimize($pair);
+            $minimized = $minimizer->minimize($pair, $cacheOnly);
             $trials = $minimizer->trials();
         }
 
@@ -500,12 +568,14 @@ final class DiffApplication
             'trials' => $trials,
         ];
         $metadata['minimize_trials'] = $trials;
+        $metadata['needs_relay_cache'] = $cacheOnly;
         $writer->write($dir, $case, $minimized, $executor->server(), $metadata);
         [$status, $report] = ReproducerWriter::report($minimized ?? $case, $executor->server());
         $writer->writeReport($dir, $report);
 
         fwrite($this->output, sprintf(
-            "DIVERGENCE case %d (seed %d, prefix %s, order %s): %s\n  reproducer: %s/reproduce.php%s%s\n",
+            "DIVERGENCE%s case %d (seed %d, prefix %s, order %s): %s\n  reproducer: %s/reproduce.php%s%s\n",
+            $cacheOnly ? ' (only with the Relay cache)' : '',
             $case->index,
             $case->seed,
             DiffRuntime::show($case->prefix),
@@ -618,6 +688,10 @@ Connection:
   --password=PASS             Password
   --timeout=SECONDS           Connect timeout (default: 2)
   --read-timeout=SECONDS      Read timeout (default: 5)
+  --ephemeral                 Start a private Redis for this run and stop it
+                              afterwards, instead of using --host and --port.
+                              Makes --allow-flush safe with concurrent runs
+  --redis-server=BINARY       Server for --ephemeral (default: redis-server)
 
 Run:
   --seed=N                    Run seed; case i uses a seed derived from it
@@ -661,6 +735,11 @@ Generation:
   --edge-chance=P             Boundary/binary/malformed argument rate (0.15)
   --txn-chance=P              Start a MULTI or PIPELINE block (0.05)
   --ttl-chance=P              Give a setup key a TTL (0.15)
+  --peer-chance=P             Test Relay's cache coherence: read a key, write it
+                              from another client, and read it again (0). Relay
+                              completes a PING before the second read, so it has
+                              received the invalidation and a stale reply is
+                              never just timing
   --max-value-bytes=N         Largest generated value (default: 1024)
   --serializer=LIST           Per-case choice: none, php, igbinary, msgpack,
                               json, or random (default: none)
@@ -677,7 +756,8 @@ Generation:
   --worker=ID                 Worker id in the key prefix (default: the pid)
   --prefix-root=STR           Key prefix root (default: fuzz:diff)
   --allow-flush               Also generate FLUSHDB/FLUSHALL. These wipe every
-                              worker's keys: never use with concurrent runs
+                              worker's keys: use only with --ephemeral, or
+                              without concurrent runs
   --list-commands             List the operation catalog and exit
 
 Every key a case touches lives under <prefix-root>:<worker>:<seed>:<case>:,
@@ -687,6 +767,8 @@ unreachable target), 78 rejected command line or missing extension.
 
 Examples:
   diff --port 6379 --cases 500 --verbose
+  diff --ephemeral --allow-flush --peer-chance 0.4 --keys 3 --cases 0 \
+      --seconds 600 --keep-going
   harness --jobs 8 --capture failures --reduce steps \
       --port 6379 -- bin/diff --port={port} --steps={steps} \
       --no-minimize --cases 200

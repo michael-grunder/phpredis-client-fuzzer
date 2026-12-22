@@ -95,6 +95,17 @@ final class DifferentialExecutor
         return new RunPair($case->withOrder([$client, $client === DiffRuntime::RELAY ? DiffRuntime::PHPREDIS : DiffRuntime::RELAY]), $pair->first, $again, $comparison);
     }
 
+    /**
+     * Whether a diverging case stops diverging once Relay's cache is off, which
+     * makes it a caching defect rather than an ordinary client difference.
+     */
+    public function needsCache(TestCase $case): bool
+    {
+        return $case->options['relay_cache']
+            && defined('Relay\\Relay::OPT_USE_CACHE')
+            && !$this->run($case->withOptions(['relay_cache' => false] + $case->options))->diverged();
+    }
+
     public function running(): ?TestCase
     {
         return $this->running;

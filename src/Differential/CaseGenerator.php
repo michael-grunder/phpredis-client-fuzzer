@@ -73,8 +73,27 @@ final class CaseGenerator
         'flushdb' => ['flush', 1], 'flushall' => ['flush', 1],
     ];
 
+    /** Reads whose reply Relay may cache and that repeat exactly, by group. */
+    private const READS = [
+        'string' => ['get', 'strlen', 'getRange', 'mget'],
+        'hash' => ['hGet', 'hMget', 'hGetAll', 'hExists', 'hLen', 'hKeys', 'hVals', 'hStrLen'],
+        'list' => ['lRange', 'lIndex', 'lLen', 'lPos'],
+        'set' => ['sMembers', 'sIsMember', 'sMisMember', 'sCard', 'sInter', 'sUnion', 'sDiff', 'sintercard'],
+        'zset' => [
+            'zScore', 'zMscore', 'zRank', 'zRevRank', 'zCard', 'zCount', 'zRange', 'zRangeByScore',
+            'zRevRange', 'zRevRangeByScore', 'zRangeByLex', 'zLexCount',
+        ],
+        'generic' => ['exists', 'type', 'ttl', 'pttl'],
+    ];
+
+    /** Operations that are neither repeatable reads nor writes. */
+    private const NEITHER = ['touch', 'object', 'lcs', 'hRandField', 'sRandMember', 'zRandMember'];
+
     /** @var array<string, KeyState> */
     private array $model = [];
+
+    /** The key most operations should use while a peer sequence is generated. */
+    private ?string $focus = null;
 
     private int $fresh = 0;
 
@@ -140,10 +159,41 @@ final class CaseGenerator
         return array_values(array_unique(array_diff($include, $exclude)));
     }
 
+    /**
+     * The enabled reads and writes a peer sequence can use for each key type.
+     * Types without at least one of each are left out.
+     *
+     * @param list<string> $enabled
+     * @return array<string, array{reads: non-empty-array<string, int>, writes: non-empty-array<string, int>}>
+     */
+    public static function peerChoices(array $enabled): array
+    {
+        $choices = [];
+        foreach (self::TYPES as $type) {
+            $reads = $writes = [];
+            foreach ($enabled as $name) {
+                [$group, $weight] = self::CATALOG[$name];
+                if (in_array($name, self::READS[$type], true) || in_array($name, self::READS['generic'], true)) {
+                    $reads[$name] = $weight;
+                } elseif (in_array($group, [$type, 'generic', 'flush'], true)
+                    && !in_array($name, self::NEITHER, true)
+                ) {
+                    $writes[$name] = $weight;
+                }
+            }
+            if ($reads !== [] && $writes !== []) {
+                $choices[$type] = ['reads' => $reads, 'writes' => $writes];
+            }
+        }
+
+        return $choices;
+    }
+
     public function generate(int $caseSeed, int $index, string $prefix): TestCase
     {
         $this->prefix = $prefix;
         $this->model = [];
+        $this->focus = null;
         $this->fresh = 0;
 
         $choices = Rng::derive($caseSeed, 'options');
@@ -283,6 +333,9 @@ final class CaseGenerator
     /** A key the model believes has $type, redirected at the configured wrong-type and missing rates. */
     private function key(string $type): string
     {
+        if ($this->focus !== null && $this->rng->chance(0.9)) {
+            return $this->focus;
+        }
         if ($this->rng->chance($this->options->missingChance)) {
             return $this->missingKey();
         }
@@ -309,6 +362,9 @@ final class CaseGenerator
 
     private function anyKey(): string
     {
+        if ($this->focus !== null && $this->rng->chance(0.9)) {
+            return $this->focus;
+        }
         $keys = array_map('strval', array_keys($this->model));
         if ($keys === [] || $this->rng->chance(0.03)) {
             return $this->missingKey();
@@ -417,6 +473,10 @@ final class CaseGenerator
      */
     private function next(array $weights): array
     {
+        if ($this->options->peerChance > 0.0 && $this->rng->chance($this->options->peerChance)) {
+            return $this->peerSequence($weights);
+        }
+
         $enabled = $this->options->commands;
         $txn = array_values(array_filter(['multi', 'pipeline'], static fn (string $name): bool => $enabled === null || in_array($name, $enabled, true)));
         if ($txn !== [] && $this->rng->chance($this->options->txnChance)) {
@@ -427,6 +487,30 @@ final class CaseGenerator
         }
 
         return [$this->operation((string) $this->rng->weighted($weights))];
+    }
+
+    /**
+     * A read to warm Relay's cache, a peer's write to the same key, and the
+     * same read again, which must not be answered from the old entry.
+     *
+     * @param array<string, int> $weights
+     * @return list<Operation>
+     */
+    private function peerSequence(array $weights): array
+    {
+        $choices = self::peerChoices(array_keys($weights));
+        $present = array_values(array_filter(
+            array_keys($choices),
+            fn (string $type): bool => $this->keysWhere(static fn (?string $t): bool => $t === $type) !== [],
+        ));
+        $type = $this->rng->pick($this->nonEmpty($present === [] ? array_keys($choices) : $present));
+
+        $this->focus = $this->key($type);
+        $read = $this->operation((string) $this->rng->weighted($choices[$type]['reads']));
+        [$method, $args, $mode] = $this->operation((string) $this->rng->weighted($choices[$type]['writes']));
+        $this->focus = null;
+
+        return [$read, [$method, $args, $mode, DiffRuntime::PEER], $read];
     }
 
     /**

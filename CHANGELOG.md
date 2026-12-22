@@ -38,6 +38,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- `bin/diff --allow-flush` without `--commands` now generates flushes.
+
+- Private Redis servers stop when the process that started them is killed or
+  crashes, where `setpriv` supports it.
+
 - Every `SETBIT` and `BITPOS` client-method call, and most `XTRIM` and many
   `XAUTOCLAIM` and `BITCOUNT` calls, failed with a `TypeError` before reaching
   Redis because the generators passed the wrong argument types. `XTRIM` now also
@@ -104,6 +109,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `randomScoreRange()`, `randomLexRange()` and `randomLexArg()`.
 
 ### Added
+
+- `bin/diff --peer-chance` tests Relay's cache coherence: read a key, write it
+  from another client, and read it again once Relay has received the
+  invalidation. Divergences that need Relay's cache are labelled, deduplicated
+  separately, and minimized as such.
+
+- `bin/diff --ephemeral` runs against a private `redis-server`, which makes
+  `--allow-flush` safe with concurrent runs.
 
 - The dashboard linked by `bin/sapi info --cache` now opens on a live
   overview of server processes, threads, client jobs and request history.

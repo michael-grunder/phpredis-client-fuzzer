@@ -32,6 +32,7 @@ final readonly class GeneratorOptions
      * @param list<string> $compressions Chosen from per case.
      * @param list<bool> $relayCache Relay OPT_USE_CACHE values chosen from per case.
      * @param list<string>|null $commands Enabled operation names, or null for the default catalog.
+     * @param float $peerChance Rate of read, peer write, read sequences on one key.
      */
     public function __construct(
         public int $steps = 20,
@@ -49,6 +50,7 @@ final readonly class GeneratorOptions
         public string $order = 'random',
         public bool $allowFlush = false,
         public ?array $commands = null,
+        public float $peerChance = 0.0,
     ) {
         if ($steps < 1 || $steps > 100_000) {
             throw new \InvalidArgumentException('steps must be between 1 and 100000');
@@ -59,7 +61,7 @@ final readonly class GeneratorOptions
         if ($members < 0 || $members > 10_000) {
             throw new \InvalidArgumentException('members must be between 0 and 10000');
         }
-        foreach (['wrongTypeChance' => $wrongTypeChance, 'missingChance' => $missingChance, 'edgeChance' => $edgeChance, 'txnChance' => $txnChance, 'ttlChance' => $ttlChance] as $name => $chance) {
+        foreach (['wrongTypeChance' => $wrongTypeChance, 'missingChance' => $missingChance, 'edgeChance' => $edgeChance, 'txnChance' => $txnChance, 'ttlChance' => $ttlChance, 'peerChance' => $peerChance] as $name => $chance) {
             if (!is_finite($chance) || $chance < 0.0 || $chance > 1.0) {
                 throw new \InvalidArgumentException("{$name} must be between 0 and 1");
             }
@@ -81,6 +83,10 @@ final readonly class GeneratorOptions
             if ($commands === []) {
                 throw new \InvalidArgumentException('the command filter selects no operations');
             }
+        }
+
+        if ($peerChance > 0.0 && CaseGenerator::peerChoices($commands ?? CaseGenerator::resolveFilter([])) === []) {
+            throw new \InvalidArgumentException('a peer chance needs both a repeatable read and a write that can affect the same type');
         }
 
         $this->serializers = array_values(array_unique($serializers));
@@ -107,6 +113,7 @@ final readonly class GeneratorOptions
             'order' => $this->order,
             'allow_flush' => $this->allowFlush,
             'commands' => $this->commands,
+            'peer_chance' => $this->peerChance,
         ];
     }
 }

@@ -97,7 +97,7 @@ final readonly class TestCase
             'order' => $this->order,
             'setup' => array_map(ValueCodec::encode(...), $this->setup),
             'test' => array_map(
-                static fn (array $op): array => [$op[0], ValueCodec::encode($op[1]), $op[2]],
+                static fn (array $op): array => [$op[0], ValueCodec::encode($op[1]), ...array_slice($op, 2)],
                 $this->test,
             ),
         ];
@@ -147,14 +147,15 @@ final readonly class TestCase
 
         $test = [];
         foreach ($testData as $op) {
-            if (!is_array($op) || count($op) !== 3 || !is_string($op[0] ?? null) || !is_string($op[2] ?? null)) {
-                throw new \InvalidArgumentException('test operations must be [method, args, mode]');
+            $peer = is_array($op) && count($op) === 4 && ($op[3] ?? null) === DiffRuntime::PEER;
+            if (!is_array($op) || (count($op) !== 3 && !$peer) || !is_string($op[0] ?? null) || !is_string($op[2] ?? null)) {
+                throw new \InvalidArgumentException("test operations must be [method, args, mode] or [method, args, mode, 'peer']");
             }
             $args = ValueCodec::decode($op[1]);
             if (!is_array($args) || !array_is_list($args)) {
                 throw new \InvalidArgumentException('test arguments must be a list');
             }
-            $test[] = [$op[0], $args, $op[2]];
+            $test[] = $peer ? [$op[0], $args, $op[2], DiffRuntime::PEER] : [$op[0], $args, $op[2]];
         }
 
         $serializer = $options['serializer'] ?? null;
